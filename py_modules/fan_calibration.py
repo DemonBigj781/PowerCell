@@ -12,8 +12,15 @@ STOCK = 'jupiter-fan-control.service'
 UNIT = 'powercell-fan-calibration.service'
 STATE = Path('/run/powercell-fan-calibration/state.json')
 SYSTEMCTL = '/usr/bin/systemctl'
+APU_LIMIT_W = 7
+APU_SPREAD_LIMIT_W = 1.1
+BASELINE_ATTEMPTS = 12
+WINDOW_SAMPLES = 5
 
 class CalibrationError(Exception):
+    pass
+
+class PowerSampleError(CalibrationError):
     pass
 
 def ctl(*args, timeout=5, check=True):
@@ -44,13 +51,15 @@ def sensors():
     except (KeyError, ValueError, OSError) as e:
         raise CalibrationError('Required fan and APU sensors are unavailable.') from e
 
-def check_calibration_load(temps, apu_w, battery_w):
+def check_thermal_safety(temps):
     if max(temps) >= 66000:
-        raise CalibrationError(f"Temperature reached CPU {temps[0]/1000:.1f} °C / GPU {temps[1]/1000:.1f} °C (limit 66 °C).")
-    if not 0 < apu_w <= 7:
-        raise CalibrationError(f"APU draw read {apu_w:.1f} W; calibration requires steady draw at or below 7 W.")
+        raise CalibrationError(f"Safety cutoff: CPU {temps[0]/1000:.1f} °C / GPU {temps[1]/1000:.1f} °C (limit 66 °C).")
+
+def check_calibration_power(apu_w, battery_w):
     if not 0 < battery_w < 30:
         raise CalibrationError(f"Battery discharge read {battery_w:.1f} W; calibration requires a valid reading below 30 W.")
+    if not 0 < apu_w <= APU_LIMIT_W:
+        raise PowerSampleError(f"APU draw read {apu_w:.1f} W; calibration requires steady draw at or below {APU_LIMIT_W} W.")
 
 def read_sample(dev):
     fan, gpu, cpu = dev
@@ -66,19 +75,40 @@ def read_sample(dev):
     voltage=number(b/'voltage_now'); current=abs(number(b/'current_now'))
     if text(b/'status')!='Discharging' or number('/sys/class/power_supply/ACAD/online'):
         raise CalibrationError('Power source changed during the test.')
-    check_calibration_load(temps, w, voltage*current/1e12)
+    check_thermal_safety(temps)
+    check_calibration_power(w, voltage*current/1e12)
     levels=tuple((p.name,text(p/'actual_brightness')) for p in sorted(Path('/sys/class/backlight').glob('*')))
     return (number(fan/'fan1_input'),voltage*current/1e12-w,w,levels)
 
 def med(xs, i):
     return statistics.median(x[i] for x in xs)
 
+def power_window_is_steady(samples):
+    return (max(s[2] for s in samples) - min(s[2] for s in samples) <= APU_SPREAD_LIMIT_W
+            and max(s[1] for s in samples) - min(s[1] for s in samples) <= .45
+            and all(s[3] == samples[0][3] for s in samples))
+
+def wait_for_idle_baseline(read, sleep):
+    samples = []
+    for _ in range(BASELINE_ATTEMPTS):
+        try:
+            samples.append(read())
+        except PowerSampleError:
+            # A brief APU spike invalidates the candidate baseline, not the run.
+            samples.clear()
+        if len(samples) >= WINDOW_SAMPLES:
+            samples = samples[-WINDOW_SAMPLES:]
+            if power_window_is_steady(samples):
+                return samples
+        sleep(1)
+    raise CalibrationError('Wattage did not settle at idle; the fan was not overridden. Close background apps and try again.')
+
 def estimate(a, b, c):
     slow=(med(a,0)+med(c,0))/2; fast=med(b,0)
     if fast-slow<650 or abs(med(a,0)-med(c,0))>350:
         raise CalibrationError('Fan speeds did not settle at distinct levels.')
     all_samples=a+b+c
-    if any(s[3]!=all_samples[0][3] for s in all_samples) or max(s[2] for s in all_samples)-min(s[2] for s in all_samples)>1.1:
+    if any(s[3]!=all_samples[0][3] for s in all_samples) or max(s[2] for s in all_samples)-min(s[2] for s in all_samples)>APU_SPREAD_LIMIT_W:
         raise CalibrationError('Screen brightness or APU load changed too much.')
     if any(max(s[1] for s in g)-min(s[1] for s in g)>.45 for g in (a,b,c)) or abs(med(a,1)-med(c,1))>.30:
         raise CalibrationError('Battery draw fluctuated too much. No calibration saved.')
@@ -90,11 +120,11 @@ def estimate(a, b, c):
 def sweep(read, target, take, restore, sleep=time.sleep):
     def window():
         arr=[]
-        for _ in range(5):
+        for _ in range(WINDOW_SAMPLES):
             arr.append(read())
             sleep(1)
         return arr
-    first=window()
+    first=wait_for_idle_baseline(read, sleep)
     old=med(first,0)
     if not 0 <= old <= 3250:
         raise CalibrationError('Stock fan speed is too high for a quiet baseline.')
@@ -155,7 +185,10 @@ def start():
     try:
         if active(UNIT):
             return {'status':'running'}
-        read_sample(sensors())
+        try:
+            read_sample(sensors())
+        except PowerSampleError:
+            pass  # The service can wait briefly without changing fan speed.
         if not active(STOCK):
             raise CalibrationError('Automatic Jupiter fan control must be running first.')
         subprocess.run(['/usr/bin/systemd-run','--quiet','--collect','--unit='+UNIT,
@@ -176,7 +209,6 @@ def main():
     write_status(status='running')
     try:
         dev=sensors()
-        read_sample(dev)
         if not active(STOCK):
             raise CalibrationError('Stock fan service was not active.')
         phase = 'baseline'
@@ -196,7 +228,7 @@ def main():
             try:
                 return read_sample(dev)
             except CalibrationError as e:
-                raise CalibrationError(f'{phase.capitalize()}: {e}') from e
+                raise type(e)(f'{phase.capitalize()}: {e}') from e
         result=sweep(sample_phase,lambda rpm:(dev[0]/'fan1_target').write_text(str(rpm)),take,restore)
         write_status(status='complete',**result)
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
