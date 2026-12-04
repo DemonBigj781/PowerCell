@@ -21275,6 +21275,9 @@ const FanPowerCalibration = () => {
             disabled: status.status === "running", layout: "below", description: message,
         }, "Fan Power Reading Calibration"));
 };
+let powerCellTitleNode = null;
+const setPowerCellTitleNode = (node) => { powerCellTitleNode = node; };
+
 const reloadPowerCellInDecky = async () => {
     const status = await getFanCalibrationStatus();
     if (!status || status.status === "running") {
@@ -21283,21 +21286,14 @@ const reloadPowerCellInDecky = async () => {
     if (typeof window.DeckyBackend?.call !== "function") {
         throw new Error("Decky's reload API is unavailable.");
     }
-    // Save the focused menu before Decky starts replacing the plugin UI.
-    let menuStore;
-    try {
-        menuStore = window.SteamUIStore?.GetFocusedWindowInstance()?.MenuStore;
-    } catch {
-        // Steam can lose the focused window during a menu transition.
-    }
+    const title = powerCellTitleNode;
     await window.DeckyBackend.call("loader/reload_plugin", "PowerCell");
-    try {
-        if (typeof menuStore?.CloseSideMenus === "function") {
-            menuStore.CloseSideMenus();
-            return true;
-        }
-    } catch (error) {
-        console.warn("PowerCell reload requested, but the menu could not close.", error);
+    // Decky's active-plugin title places its Back button directly before our title.
+    if (title && !title.isConnected) return true;
+    const back = title?.previousElementSibling;
+    if (back?.tagName === "BUTTON" && back.isConnected && !back.disabled && back.getClientRects().length) {
+        back.click();
+        return true;
     }
     return false;
 };
@@ -21313,7 +21309,7 @@ const ReloadPowerCellButton = () => {
                 setMessage("Requesting a PowerCell-only reload…");
                 try {
                     if (!await reloadPowerCellInDecky()) {
-                        setMessage("Reload requested. Press B to close the menu, then reopen PowerCell.");
+                        setMessage("Reload requested. Use Decky’s back arrow, then reopen PowerCell.");
                     }
                 } catch (error) {
                     setMessage(error?.message || "Could not reload PowerCell.");
@@ -21338,7 +21334,7 @@ const UpdateAndReloadPowerCell = () => {
                     if (result?.status === "updated") {
                         setMessage(`Updated to ${result.revision}. Reloading PowerCell…`);
                         if (!await reloadPowerCellInDecky()) {
-                            setMessage(`Updated to ${result.revision}. Press B to close the menu, then reopen PowerCell.`);
+                            setMessage(`Updated to ${result.revision}. Use Decky’s back arrow, then reopen PowerCell.`);
                         }
                     } else if (result?.status === "current") {
                         setMessage(`PowerCell is up to date at ${result.revision}.`);
@@ -22187,6 +22183,7 @@ var index = definePlugin(() => {
     });
     return {
         name: "PowerCell",
+        titleView: window.SP_REACT.createElement("div", { ref: setPowerCellTitleNode, style: { flex: 0.9 } }, "PowerCell"),
         content: window.SP_REACT.createElement(AppContainer, null),
         icon: window.SP_REACT.createElement(BsCpuFill, null),
         onDismount: () => {
