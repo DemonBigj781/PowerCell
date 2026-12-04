@@ -21492,7 +21492,7 @@ const batteryPresentation = (watts, state) => {
     if (state === "empty") return { text: "Empty", direction: "Battery at zero percent" };
     if (!Number.isFinite(watts)) return { text: "Unavailable", direction: "Battery reading unavailable" };
     const magnitude = Math.abs(watts).toFixed(2);
-    if (magnitude === "0.00") return { text: "Break even", direction: "No net battery draw (0.00 W)" };
+    if (magnitude === "0.00") return { text: "0.00 W", direction: "No net battery draw" };
     return watts > 0
         ? { text: magnitude + " W", direction: "Charging", color: "#7bdc8d" }
         : { text: magnitude + " W", direction: "Discharging", color: "#ff8b8b" };
