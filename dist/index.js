@@ -21183,6 +21183,23 @@ const UsbCContractLimit = () => {
         window.SP_REACT.createElement(DeckyField, { label: "USB-C Contract (limit)", bottomSeparator: "none" },
             Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable"));
 };
+const getBatteryCapacity = callable("get_battery_capacity");
+const formatBatteryMah = (value) => Number.isFinite(value)
+    ? `${value.toLocaleString(undefined, { maximumFractionDigits: 0 })} mAh` : null;
+const BatteryCapacity = () => {
+    const [capacity, setCapacity] = SP_REACT.useState(null);
+    SP_REACT.useEffect(() => {
+        let mounted = true;
+        getBatteryCapacity().then(next => { if (mounted) setCapacity(next); }).catch(() => {});
+        return () => { mounted = false; };
+    }, []);
+    const full = formatBatteryMah(capacity?.batteryFullMah);
+    const design = formatBatteryMah(capacity?.batteryDesignMah);
+    const reading = [full && full + " full", design && design + " design"].filter(Boolean).join(" · ");
+    return window.SP_REACT.createElement(DeckyRow, null,
+        window.SP_REACT.createElement(DeckyField, { label: "Battery Capacity", bottomSeparator: "none" },
+            reading || "Unavailable"));
+};
 const FanObservationStatus = () => {
     const [status, setStatus] = SP_REACT.useState(null);
     SP_REACT.useEffect(() => {
@@ -21249,6 +21266,7 @@ const OtaUpdates = () => {
                     Number.isFinite(fanSupply?.volts) ? `${fanSupply.volts.toFixed(2)} V` : "Unknown")),
             window.SP_REACT.createElement(HardwareLimits, null),
             window.SP_REACT.createElement(UsbCContractLimit, null),
+            window.SP_REACT.createElement(BatteryCapacity, null),
             window.SP_REACT.createElement(FanObservationStatus, null),
             Boolean(scalingDriver) && (window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_SCALING_DRIVER', 'Scaling Driver'), bottomSeparator: "none" }, scalingDriver))),
@@ -21558,9 +21576,11 @@ const PerformanceReadout = () => {
     }, []);
     const { cpuClockMHz, gpuClockMHz, powerWatts, fps, frameMs, focus,
         nvmeRatedWatts, batteryNetWatts, batteryState, batteryStatus, batteryAcOnline,
+        batteryRemainingMah, batteryWattsFromDelta,
         internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts, backlightEstimatedWatts } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
     const battery = batteryPresentation(batteryNetWatts, batteryState, batteryStatus, batteryAcOnline);
+    const remaining = formatBatteryMah(batteryRemainingMah);
     return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "CPU Clock", bottomSeparator: "none" }, cpuClockMHz ? `${cpuClockMHz} MHz` : "Unavailable")),
@@ -21574,7 +21594,9 @@ const PerformanceReadout = () => {
                     { title: "Rated power for the detected NVMe state, not live wattage" }, `${nvmeRatedWatts} W`) : "Unavailable")),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "Battery", bottomSeparator: "none" },
-                window.SP_REACT.createElement("span", { style: { color: battery.color }, title: battery.direction, "aria-label": battery.direction + ": " + battery.text }, battery.detail ? battery.text + " · " + battery.detail : battery.text))),
+                window.SP_REACT.createElement("span", { style: { color: battery.color }, title: battery.direction + (batteryWattsFromDelta ? " (watts estimated from charge change)" : ""), "aria-label": battery.direction + ": " + battery.text }, battery.detail ? battery.text + " · " + battery.detail : battery.text))),
+        window.SP_REACT.createElement(DeckyRow, null,
+            window.SP_REACT.createElement(DeckyField, { label: "Battery Remaining", bottomSeparator: "none" }, remaining || "Unavailable")),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "Internal Fan", bottomSeparator: "none" },
                 Number.isFinite(internalFanRpm) ? `${internalFanRpm} RPM` : "Unavailable")),

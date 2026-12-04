@@ -301,6 +301,9 @@ class Plugin:
     # A cached old frontend cannot change measured or calibrated values.
     return {'status': 'error', 'message': 'Fan wattage and RPM are read-only.'}
 
+  async def get_battery_capacity(self):
+    return telemetry.get_battery_capacity()
+
   async def get_performance_snapshot(self):
     try:
       return telemetry.get_performance_snapshot()

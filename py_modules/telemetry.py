@@ -211,33 +211,87 @@ def _battery_state(sample):
   return None
 
 
-def _battery_reading():
+_BATTERY_DELTA_SAMPLES = []
+_BATTERY_DELTA_MIN_SECONDS = 15
+_BATTERY_DELTA_MAX_SECONDS = 30
+
+
+def _battery_number(sample, key):
+  try:
+    value = int(sample.get(key))
+    return value if value >= 0 else None
+  except (TypeError, ValueError):
+    return None
+
+
+def _battery_charge_values(sample):
+  if str(sample.get('PRESENT')) == '0':
+    sample = {}
+  values = {}
+  for source, field in (('CHARGE_NOW', 'batteryRemainingMah'),
+                        ('CHARGE_FULL', 'batteryFullMah'),
+                        ('CHARGE_FULL_DESIGN', 'batteryDesignMah')):
+    value = _battery_number(sample, source)
+    values[field] = value / 1000 if value is not None and (value > 0 or source == 'CHARGE_NOW') else None
+  return values
+
+
+def _battery_sample():
   base = '/sys/class/power_supply/BAT1/'
-  # Read the kernel's grouped status and measurements before trying individual files.
-  # This avoids mismatched charging states when AC is connected or disconnected.
-  raw = _read_text(base + 'uevent') or ''
+  # Prefer the kernel's grouped read. A charge counter does not require a
+  # working watts sensor, and an energy-only gauge does not report mAh.
   sample = {}
-  for line in raw.splitlines():
+  for line in (_read_text(base + 'uevent') or '').splitlines():
     key, sep, value = line.partition('=')
     if sep and key.startswith('POWER_SUPPLY_'):
       sample[key.removeprefix('POWER_SUPPLY_')] = value
-  watts = _battery_sample_watts(sample)
-  if sample.get('PRESENT') == '0':
-    return None, None, None
-  if watts is not None and 'CAPACITY' in sample:
-    return watts, _battery_state(sample), sample.get('STATUS')
-  status = _read_text(base + 'status')
-  sample = {
-    'STATUS': status,
-    'PRESENT': _read_text(base + 'present'),
-    'CAPACITY': _read_int(base + 'capacity'),
-    'VOLTAGE_NOW': _read_int(base + 'voltage_now'),
-    'CURRENT_NOW': _read_int(base + 'current_now'),
-    'POWER_NOW': _read_int(base + 'power_now'),
-  }
-  if status != _read_text(base + 'status'):
-    return None, None, None
-  return _battery_sample_watts(sample), _battery_state(sample), status
+  if not sample:
+    for key in ('STATUS', 'PRESENT', 'CAPACITY', 'VOLTAGE_NOW', 'CURRENT_NOW',
+                'POWER_NOW', 'CHARGE_NOW', 'CHARGE_FULL', 'CHARGE_FULL_DESIGN'):
+      sample[key] = _read_text(base + key.lower())
+  elif (_battery_sample_watts(sample) is None
+        and sample.get('PRESENT') != '0'
+        and sample.get('STATUS') in ('Charging', 'Discharging', 'Full', 'Not charging')):
+    for key in ('VOLTAGE_NOW', 'CURRENT_NOW', 'POWER_NOW'):
+      if key not in sample:
+        sample[key] = _read_text(base + key.lower())
+  if sample.get('STATUS') != _read_text(base + 'status'):
+    # Keep the independent capacity readings if AC changed during the sample.
+    sample['STATUS'] = None
+  return sample
+
+
+def get_battery_capacity():
+  return _battery_charge_values(_battery_sample())
+
+
+def _battery_delta_watts(sample, ac_online, now=None):
+  status = sample.get('STATUS')
+  charge, voltage = (_battery_number(sample, key) for key in ('CHARGE_NOW', 'VOLTAGE_NOW'))
+  samples = _BATTERY_DELTA_SAMPLES
+  if (status not in ('Charging', 'Discharging') or str(sample.get('PRESENT')) == '0'
+      or charge is None or not voltage):
+    samples.clear()
+    return None
+  now = time.monotonic() if now is None else now
+  mode = (status, ac_online)
+  if samples and (samples[-1][3] != mode or now < samples[-1][0] or now - samples[-1][0] > 4):
+    samples.clear()
+  if not samples or now - samples[-1][0] >= .75:
+    samples.append((now, charge, voltage, mode))
+  end, latest_charge, latest_voltage, _ = samples[-1]
+  while samples and end - samples[0][0] > _BATTERY_DELTA_MAX_SECONDS:
+    samples.pop(0)
+  start, initial_charge, initial_voltage, _ = samples[0]
+  elapsed = end - start
+  delta = latest_charge - initial_charge
+  if elapsed < _BATTERY_DELTA_MIN_SECONDS or (delta > 0 if status == 'Discharging' else delta < 0):
+    return None
+  if delta == 0:
+    return None  # A stationary/quantized counter isn't a reliable zero watts.
+  watts = delta * (initial_voltage + latest_voltage) / 2 * 3600 / (elapsed * 1e12)
+  return watts if abs(watts) <= 100 else None
+
 
 def read_fan_supply():
   # hwmon voltage is millivolts, current is milliamps. Require an explicit
@@ -317,11 +371,16 @@ def get_performance_snapshot():
   gamescope = get_gamescope_stats()
   state = _nvme_reported_state()
   apu = get_package_power_watts()
-  battery_watts, battery_state, battery_status = _battery_reading()
+  battery = _battery_sample()
+  ac_online = _read_int('/sys/class/power_supply/ACAD/online') == 1
+  delta_watts = _battery_delta_watts(battery, ac_online)
+  battery_watts = delta_watts if delta_watts is not None else _battery_sample_watts(battery)
   budget = _power_budget(apu, state, battery_watts, get_pd_contract_limit_watts())
-  budget['batteryState'] = battery_state
-  budget['batteryStatus'] = battery_status
-  budget['batteryAcOnline'] = _read_int('/sys/class/power_supply/ACAD/online') == 1
+  budget.update(_battery_charge_values(battery))
+  budget['batteryState'] = _battery_state(battery)
+  budget['batteryStatus'] = battery.get('STATUS')
+  budget['batteryAcOnline'] = ac_online
+  budget['batteryWattsFromDelta'] = delta_watts is not None
   thermal = _thermal_readings()
   thermal['fanModelEstimatedWatts'] = fan_calibration.estimate_model_at_rpm(thermal.get('internalFanRpm'))
   fan_supply = read_fan_supply() or {}
