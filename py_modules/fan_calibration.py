@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import sys
 from pathlib import Path
 import signal
 import statistics
@@ -13,6 +14,9 @@ import time
 STOCK = 'jupiter-fan-control.service'
 UNIT = 'powercell-fan-calibration.service'
 STATE = Path('/run/powercell-fan-calibration/state.json')
+CAP_STATE = STATE.with_name('apu-caps.json')
+CALIBRATION_CAP_UW = 7000000
+CAP_LABELS = ('slowPPT', 'fastPPT')
 SYSTEMCTL = '/usr/bin/systemctl'
 APU_LIMIT_W = 12
 APU_MATCH_TOLERANCE_W = .5
@@ -71,6 +75,84 @@ def stock_max_fan_rpm(path=STOCK_FAN_CONFIG):
         return int(speeds[0])
     except (ValueError, OSError) as e:
         raise CalibrationError('Could not verify the stock maximum fan speed. The fan was not overridden.') from e
+
+def apu_cap_device():
+    devices = []
+    for path in glob.glob('/sys/class/hwmon/hwmon*'):
+        dev = Path(path)
+        try:
+            if text(dev / 'name') == 'amdgpu' and tuple(
+                    text(dev / f'power{i}_label') for i in (1, 2)) == CAP_LABELS:
+                devices.append(dev)
+        except OSError:
+            continue
+    if len(devices) != 1:
+        raise CalibrationError('Could not uniquely identify the Deck APU power caps.')
+    return devices[0]
+
+def lock_apu_cap(gpu):
+    if CAP_STATE.exists():
+        restore_apu_cap()
+    device = apu_cap_device()
+    if device.resolve() != gpu.resolve():
+        raise CalibrationError('APU telemetry and cap controls do not match.')
+    cap = []
+    for i in (1, 2):
+        original = number(device / f'power{i}_cap')
+        lower = number(device / f'power{i}_cap_min')
+        upper = number(device / f'power{i}_cap_max')
+        target = min(original, CALIBRATION_CAP_UW)
+        if not 0 < target or not 0 <= lower <= target <= original <= upper:
+            raise CalibrationError('The kernel did not report a usable APU cap range.')
+        cap.append((original, target))
+    # Record the original values before writing either limit, for normal and
+    # service-stop recovery. This directory is owned by the root service.
+    hold = {'device': str(device.resolve()), 'caps': cap}
+    tmp = CAP_STATE.with_suffix('.tmp')
+    tmp.write_text(json.dumps(hold))
+    tmp.replace(CAP_STATE)
+    for i, (original, target) in enumerate(cap, 1):
+        path = device / f'power{i}_cap'
+        if number(path) not in (original, target):
+            raise CalibrationError('The APU cap changed before calibration began.')
+        if number(path) != target:
+            path.write_text(str(target))
+    verify_apu_cap(device, cap)
+    return cap
+
+def verify_apu_cap(gpu, caps):
+    if any(number(gpu / f'power{i}_cap') != target
+           for i, (_, target) in enumerate(caps, 1)):
+        raise CalibrationError('The APU cap changed during calibration. No estimate saved.')
+
+def restore_apu_cap():
+    if not CAP_STATE.exists():
+        return
+    hold = json.loads(CAP_STATE.read_text())
+    device = apu_cap_device()
+    if str(device.resolve()) != hold['device']:
+        raise CalibrationError('Could not identify the original APU controls for restoration.')
+    caps = hold['caps']
+    if len(caps) != 2 or any(
+            type(original) is not int or type(target) is not int
+            or not 0 < target == min(original, CALIBRATION_CAP_UW)
+            for original, target in caps):
+        raise CalibrationError('The APU cap recovery record is invalid.')
+    for i, (original, target) in enumerate(caps, 1):
+        path = device / f'power{i}_cap'
+        # Respect an externally changed cap rather than overriding it.
+        if original != target and number(path) == target:
+            path.write_text(str(original))
+            if number(path) != original:
+                raise CalibrationError('Could not restore the original APU cap.')
+    CAP_STATE.unlink()
+
+def stop_cleanup():
+    try:
+        restore_apu_cap()
+    finally:
+        ctl('--no-block', 'start', STOCK)
+
 
 def check_thermal_safety(temps):
     if max(temps) >= 66000:
@@ -303,7 +385,7 @@ def start():
                         '--property=RuntimeMaxSec=55s','--property=TimeoutStopSec=5s',
                         '--property=RuntimeDirectory=powercell-fan-calibration',
                         '--property=RuntimeDirectoryPreserve=yes',
-                        '--property=ExecStopPost=/usr/bin/systemctl --no-block start '+STOCK,
+                        '--property=ExecStopPost=/usr/bin/python3 -I -B ' + json.dumps(str(Path(__file__).resolve())) + ' --restore',
                         '/usr/bin/python3','-I','-B',str(Path(__file__).resolve())],
                        check=True,timeout=5,capture_output=True)
         return {'status':'running'}
@@ -320,6 +402,11 @@ def main():
         max_rpm = stock_max_fan_rpm()
         if not active(STOCK):
             raise CalibrationError('Stock fan service was not active.')
+        try:
+            read_sample(dev)
+        except PowerSampleError:
+            pass
+        caps = lock_apu_cap(dev[1])
         phase = 'baseline'
         def take():
             nonlocal phase
@@ -337,6 +424,7 @@ def main():
         def sample_phase():
             nonlocal last_ticks, last_time
             try:
+                verify_apu_cap(dev[1], caps)
                 sample = read_sample(dev)
                 ticks, now = nvme_busy_ticks(), time.monotonic()
                 activity = storage_load(last_ticks, ticks, now - last_time) if last_time is not None else None
@@ -348,6 +436,14 @@ def main():
         write_status(status='complete',**result)
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
         write_status(status='error',message=str(e) if isinstance(e,CalibrationError) else 'Calibration stopped; no result saved.')
+    finally:
+        try:
+            restore_apu_cap()
+        except (CalibrationError, OSError, ValueError):
+            write_status(status='error', message='Could not verify APU cap restoration. The service will retry cleanup.')
 
 if __name__=='__main__':
-    main()
+    if sys.argv[1:] == ['--restore']:
+        stop_cleanup()
+    else:
+        main()
