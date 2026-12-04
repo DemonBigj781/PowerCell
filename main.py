@@ -275,8 +275,8 @@ class Plugin:
       decky_plugin.logger.error(f"main#get_cpu_clock_info {e}")
       return {'supported': False, 'error': str(e)}
 
-  async def start_fan_power_calibration(self):
-    return fan_calibration.start()
+  async def start_fan_power_calibration(self, mode="speed"):
+    return fan_calibration.start(mode)
 
   async def get_fan_power_calibration_status(self):
     return fan_calibration.status()

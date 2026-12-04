@@ -21043,6 +21043,7 @@ const startFanCalibration = callable("start_fan_power_calibration");
 const getFanCalibrationStatus = callable("get_fan_power_calibration_status");
 const FanPowerCalibration = () => {
     const [status, setStatus] = SP_REACT.useState({status: "idle"});
+    const [wattageMode, setWattageMode] = SP_REACT.useState(false);
     SP_REACT.useEffect(() => {
         let mounted = true;
         getFanCalibrationStatus().then(next => { if (mounted) setStatus(next || {status: "idle"}); }).catch(() => {});
@@ -21066,15 +21067,25 @@ const FanPowerCalibration = () => {
     const message = status.status === "complete"
         ? `${status.extraWatts} W extra from ${status.baselineRpm} to ${status.higherRpm} RPM. Automatic fan control resumed.${averages}${model}`
         : status.message || (status.status === "running" ? "Recording wattage during the fan ramp. Keep the Deck unplugged." : "Ten fixed RPM presets (10% to 100%), sampled once per tenth of a second. Starts at or above the current automatic cooling request. Run unplugged.");
-    return window.SP_REACT.createElement(DeckyRow, null,
-        window.SP_REACT.createElement(DeckyButton, {
+    const useWatts = wattageMode && Boolean(status.wattageAvailable);
+    return window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
+        window.SP_REACT.createElement(DeckyRow, null,
+            window.SP_REACT.createElement(DeckyToggle, {
+                label: "Control calibration by wattage",
+                description: status.wattageAvailable
+                    ? "Off: ten RPM steps. On: ten estimated wattage steps from the last successful sweep."
+                    : "Run an RPM calibration first to unlock the estimated wattage steps.",
+                checked: useWatts, disabled: status.status === "running" || !status.wattageAvailable,
+                onChange: setWattageMode,
+            })),
+        window.SP_REACT.createElement(DeckyRow, null, window.SP_REACT.createElement(DeckyButton, {
             onClick: async () => {
-                setStatus({status:"running"});
-                try { setStatus(await startFanCalibration() || {status:"error", message:"Could not start calibration."}); }
+                setStatus({ ...status, status: "running" });
+                try { setStatus({ ...status, ...(await startFanCalibration(useWatts ? "watts" : "speed") || {status:"error", message:"Could not start calibration."}) }); }
                 catch { setStatus({status:"error", message:"Could not start calibration."}); }
             },
             disabled: status.status === "running", layout: "below", description: message,
-        }, "Fan Power Reading Calibration"));
+        }, "Fan Power Reading Calibration")));
 };
 let powerCellTitleNode = null;
 const setPowerCellTitleNode = (node) => { powerCellTitleNode = node; };

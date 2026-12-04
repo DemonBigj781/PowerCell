@@ -14,6 +14,7 @@ import time
 STOCK = 'jupiter-fan-control.service'
 UNIT = 'powercell-fan-calibration.service'
 STATE = Path('/run/powercell-fan-calibration/state.json')
+CURVE_STATE = STATE.with_name('last-calibration.json')
 CAP_STATE = STATE.with_name('apu-caps.json')
 CALIBRATION_CAP_UW = 7000000  # Only for recovering from the previous cap-based build.
 CLOCK_STATE = STATE.with_name('apu-clocks.json')
@@ -392,11 +393,28 @@ def ramp_targets(max_rpm, cooling_floor):
     return [max(first_allowed, rpm) for rpm in presets]
 
 
-def sweep(read, target, take, restore, max_rpm, stock_target, sleep=time.sleep, monotonic=time.monotonic):
+def wattage_targets(max_rpm, cooling_floor, bounds):
+    if not bounds:
+        raise CalibrationError('Run RPM calibration once before selecting wattage.')
+    lo, hi, extra = bounds
+    if not 0 <= cooling_floor <= max_rpm / 2 or hi > max_rpm:
+        raise CalibrationError('The recorded range does not fit the current safe fan limits.')
+    presets = [round(hi * ((lo / hi)**3 + (i / RAMP_STEPS) * (1 - (lo / hi)**3))**(1/3))
+               for i in range(1, RAMP_STEPS+1)]
+    first_allowed = next((rpm for rpm in presets if rpm >= cooling_floor), None)
+    if first_allowed is None:
+        raise CalibrationError('Automatic cooling is already above the recorded fan range.')
+    return [max(rpm, first_allowed) for rpm in presets]
+
+
+def sweep(read, target, take, restore, max_rpm, stock_target, sleep=time.sleep,
+          monotonic=time.monotonic, mode='speed', reference=None):
     original = read()
     # Never command a speed lower than the stock controller's pre-test
     # request. Rounding up the first targets is safer than slowing the fan.
-    targets = ramp_targets(max_rpm, max(original[0], stock_target))
+    cooling_floor = max(original[0], stock_target)
+    targets = (wattage_targets(max_rpm, cooling_floor, reference) if mode == 'watts'
+               else ramp_targets(max_rpm, cooling_floor))
     steps = []
     try:
         take()
@@ -414,21 +432,27 @@ def sweep(read, target, take, restore, max_rpm, stock_target, sleep=time.sleep, 
         restore()
     return estimate(steps)
 
-def write_status(**info):
-    tmp=STATE.with_suffix('.tmp')
+def write_state(path, info):
+    tmp = path.with_suffix('.tmp')
     tmp.write_text(json.dumps(info))
-    tmp.replace(STATE)
+    tmp.replace(path)
+
+def write_status(**info):
+    write_state(STATE, info)
 
 def status():
+    available = bool(calibrated_range())
     try:
         if active(UNIT):
-            return {'status':'running'}
-        current=json.loads(STATE.read_text())
-        if current.get('status')=='running':
-            return {'status':'error','message':'Calibration ended before producing a result.'}
-        return current
-    except (OSError,ValueError,subprocess.SubprocessError):
-        return {'status':'idle'}
+            return {'status': 'running', 'wattageAvailable': available}
+        current = json.loads(STATE.read_text())
+        if current.get('status') == 'running':
+            return {'status': 'error', 'message': 'Calibration ended before producing a result.',
+                    'wattageAvailable': available}
+        return {**current, 'wattageAvailable': available}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {'status': 'idle', 'wattageAvailable': available}
+
 
 def validate_manual_reference(value):
     if not isinstance(value, dict):
@@ -440,17 +464,23 @@ def validate_manual_reference(value):
         return None
     return {'rpm': rpm, 'watts': watts}
 
-def calibrated_range():
-    try:
-        data = json.loads(STATE.read_text())
-        if data.get('status') != 'complete':
-            return None
-        lo, hi, extra = (data[k] for k in ('baselineRpm', 'higherRpm', 'extraWatts'))
-        if 0 <= lo < hi and hi-lo >= 650 and .1 <= extra <= 4:
-            return lo, hi, extra
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+def saved_curve():
+    for path in (CURVE_STATE, STATE):
+        try:
+            data = json.loads(path.read_text())
+            if data.get('status') != 'complete':
+                continue
+            lo, hi, extra = (data[k] for k in ('baselineRpm', 'higherRpm', 'extraWatts'))
+            if 0 <= lo < hi and hi-lo >= 650 and .1 <= extra <= 4:
+                return data
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
     return None
+
+def calibrated_range():
+    data = saved_curve()
+    return (data['baselineRpm'], data['higherRpm'], data['extraWatts']) if data else None
+
 
 def estimate_extra_at_rpm(rpm):
     bounds = calibrated_range()
@@ -477,8 +507,12 @@ def estimate_manual_at_rpm(rpm, reference):
                 return round(offset + extra * cubic_fraction(rpm, lo, hi), 2)
     return None
 
-def start():
+def start(mode='speed'):
     try:
+        if mode not in ('speed', 'watts'):
+            raise CalibrationError('Unknown fan calibration mode.')
+        if mode == 'watts' and not calibrated_range():
+            raise CalibrationError('Run RPM calibration once before selecting wattage.')
         if active(UNIT):
             return {'status':'running'}
         try:
@@ -493,17 +527,21 @@ def start():
                         '--property=RuntimeDirectory=powercell-fan-calibration',
                         '--property=RuntimeDirectoryPreserve=yes',
                         '--property=ExecStopPost=/usr/bin/python3 -I -B ' + json.dumps(str(Path(__file__).resolve())) + ' --restore',
-                        '/usr/bin/python3','-I','-B',str(Path(__file__).resolve())],
+                        '/usr/bin/python3','-I','-B',str(Path(__file__).resolve()),mode],
                        check=True,timeout=5,capture_output=True)
         return {'status':'running'}
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
         return {'status':'error','message':str(e) if isinstance(e,CalibrationError) else 'Calibration could not start.'}
 
-def main():
+def main(mode='speed'):
     def interrupted(*_):
         raise CalibrationError('Calibration was interrupted.')
     signal.signal(signal.SIGTERM,interrupted)
-    write_status(status='running')
+    previous = saved_curve()
+    reference = calibrated_range()
+    if previous and not CURVE_STATE.exists():
+        write_state(CURVE_STATE, previous)
+    write_status(status='running', mode=mode)
     try:
         dev=sensors()
         max_rpm = stock_max_fan_rpm()
@@ -547,8 +585,12 @@ def main():
             except CalibrationError as e:
                 raise type(e)(f'{phase.capitalize()}: {e}') from e
         stock_target = number(dev[0] / 'fan1_target')
-        result=sweep(sample_phase,lambda rpm:(dev[0]/'fan1_target').write_text(str(rpm)),take,restore,max_rpm,stock_target)
-        write_status(status='complete', clocksPinned=clocks is not None, **result)
+        result=sweep(sample_phase,lambda rpm:(dev[0]/'fan1_target').write_text(str(rpm)),take,restore,max_rpm,stock_target,
+                     mode=mode, reference=reference)
+        restore_apu_controls()
+        complete = {'status': 'complete', 'clocksPinned': clocks is not None, 'mode': mode, **result}
+        write_state(CURVE_STATE, complete)
+        write_status(**complete)
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
         write_status(status='error',message=str(e) if isinstance(e,CalibrationError) else 'Calibration stopped; no result saved.')
     finally:
@@ -561,4 +603,4 @@ if __name__=='__main__':
     if sys.argv[1:] == ['--restore']:
         stop_cleanup()
     else:
-        main()
+        main(sys.argv[1] if sys.argv[1:] in (['speed'], ['watts']) else 'speed')
