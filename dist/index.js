@@ -21179,7 +21179,7 @@ const useIsDesktop = () => {
     return isDesktop;
 };
 
-const HardwareLocks = () => {
+const HardwareLimits = () => {
     const deviceName = useDeviceName();
     const { limits } = useSelector(hardwareLockInfoSelector);
     if (!isSteamDeck(deviceName)) return null;
@@ -21188,7 +21188,7 @@ const HardwareLocks = () => {
             Number.isFinite(limit.detectedMaximum)
                 ? `${limit.detectedMaximum} ${limit.unit} (Linux)`
                 : "Disabled · Linux did not report a ceiling"));
-    return window.SP_REACT.createElement(DeckySection, { title: t("HARDWARE_LOCKS_TITLE", "Hardware Locks") },
+    return window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
         ceiling("Max TDP Ceiling", limits.tdp),
         ceiling("Max CPU Ceiling", limits.cpu),
         ceiling("Max GPU Ceiling", limits.gpu));
@@ -21322,7 +21322,7 @@ const UpdateAndReloadPowerCell = () => {
             }
         }, "Update and Reload PowerCell"));
 };
-const AdvancedOptions = () => {
+const AdditionalPerformanceControls = () => {
     const dispatch = useDispatch();
     const deviceName = useDeviceName();
     const isDesktop = useIsDesktop();
@@ -21330,13 +21330,7 @@ const AdvancedOptions = () => {
     if (advancedOptions.length === 0) {
         return null;
     }
-    return (window.SP_REACT.createElement(DeckySection, { title: t('ADVANCED_OPTIONS_TITLE', 'Advanced Options') },
-        window.SP_REACT.createElement(ErrorBoundary, { title: "Advanced Options" },
-            window.SP_REACT.createElement(HardwareLocks, null),
-            window.SP_REACT.createElement(FanPowerCalibration, null),
-            window.SP_REACT.createElement(ReloadPowerCellButton, null),
-            window.SP_REACT.createElement(UpdateAndReloadPowerCell, null),
-            window.SP_REACT.createElement(ArrowToggleButton, { cacheKey: "simpleDeckyTDP.advancedOptionButton", defaultOpen: true }, advancedOptions.map((option, idx) => {
+    return advancedOptions.map((option, idx) => {
                 const { name, type, statePath, defaultValue, description } = option;
                 const value = lodashExports.get(advancedState, statePath, defaultValue);
                 if (isDesktop) {
@@ -21377,7 +21371,7 @@ const AdvancedOptions = () => {
                             }, valueSuffix: valueSuffix, disabled: disabled, highlightOnFocus: true, showValue: showValue })));
                 }
                 return null;
-            })))));
+            });
 };
 
 const OtaUpdates = () => {
@@ -21740,16 +21734,19 @@ const PowerControl = () => {
     SP_REACT.useEffect(() => {
         fetchPowerControlInfo();
     }, []);
-    if (!powerControlInfo || !powerControlInfo.powerControlsEnabled) {
-        return window.SP_REACT.createElement(DeckySection, { title: "PowerCell Performance" },
-            window.SP_REACT.createElement(PerformanceReadout, null));
-    }
-    return (window.SP_REACT.createElement(DeckySection, { title: "PowerCell Performance" },
+    return window.SP_REACT.createElement(DeckySection, { title: "PowerCell Performance" },
         window.SP_REACT.createElement(PerformanceReadout, null),
-        window.SP_REACT.createElement(CpuClockControls, null),
-        window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(ErrorBoundary, { title: "GPU Clock Controls" },
-                window.SP_REACT.createElement(GpuRangeSliders, { showSeparator: true })))));
+        window.SP_REACT.createElement(HardwareLimits, null),
+        powerControlInfo?.powerControlsEnabled && window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
+            window.SP_REACT.createElement(CpuClockControls, null),
+            window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(ErrorBoundary, { title: "GPU Clock Controls" },
+                    window.SP_REACT.createElement(GpuRangeSliders, { showSeparator: true })))),
+        window.SP_REACT.createElement(FanPowerCalibration, null),
+        window.SP_REACT.createElement(ReloadPowerCellButton, null),
+        window.SP_REACT.createElement(UpdateAndReloadPowerCell, null),
+        window.SP_REACT.createElement(ErrorBoundary, { title: "Additional Performance Controls" },
+            window.SP_REACT.createElement(AdditionalPerformanceControls, null)));
 };
 
 const App = SP_REACT.memo(({}) => {
@@ -21762,7 +21759,6 @@ const App = SP_REACT.memo(({}) => {
         window.SP_REACT.createElement(PowerControl, null),
         window.SP_REACT.createElement(TdpRange, null),
         window.SP_REACT.createElement(PollTdp, null),
-        window.SP_REACT.createElement(AdvancedOptions, null),
         !isDesktop && (window.SP_REACT.createElement(ErrorBoundary, { title: "OTA Updates" },
             window.SP_REACT.createElement(OtaUpdates, null)))))));
 });

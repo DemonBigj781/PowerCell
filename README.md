@@ -28,9 +28,9 @@ PowerCell stores settings in the normal Decky settings area and supports both:
 
 CPU clock changes are applied and persisted for the active profile immediately.
 
-## Hardware Locks
+## PowerCell Performance
 
-On Steam Deck, **Advanced Options > Hardware Locks** shows the TDP, CPU and
+On Steam Deck, **PowerCell Performance** shows the TDP, CPU and
 GPU ceilings reported by Linux. If Linux does not report a ceiling, PowerCell
 disables the matching controls without removing saved profile settings.
 
