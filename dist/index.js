@@ -21556,6 +21556,16 @@ const calibrationLabel = (text, active) => active
     ? window.SP_REACT.createElement("span", { style: { color: "#72BDFF" }, title: "Calibrating",
         "aria-label": text + ", calibrating" }, text)
     : text;
+const calibrationValue = (active, percent, failed, value) => {
+    if (active) {
+        return window.SP_REACT.createElement("span", { style: { color: "#72BDFF" },
+            "aria-label": "Calibrating: " + percent + " percent" }, percent + "%");
+    }
+    if (failed && value === "Unavailable") {
+        return window.SP_REACT.createElement("span", { style: { color: "#FF8B8B" } }, "Failed");
+    }
+    return value;
+};
 const PerformanceReadout = () => {
     const [snapshot, setSnapshot] = SP_REACT.useState({});
     // Use the running game, not the profile selected by the per-game toggle.
@@ -21582,7 +21592,8 @@ const PerformanceReadout = () => {
     const { cpuClockMHz, gpuClockMHz, powerWatts, fps, frameMs, focus,
         nvmeRatedWatts, batteryNetWatts, batteryState, batteryStatus, batteryAcOnline,
         batteryRemainingMah, batteryWattsFromDelta,
-        internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts, backlightEstimatedWatts, calibrationPhase } = snapshot || {};
+        internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts, backlightEstimatedWatts, calibrationPhase, calibrationPercent,
+        fanCalibrationFailed, backlightCalibrationFailed } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
     const battery = batteryPresentation(batteryNetWatts, batteryState, batteryStatus, batteryAcOnline);
     const remaining = formatBatteryMah(batteryRemainingMah);
@@ -21607,11 +21618,13 @@ const PerformanceReadout = () => {
                 Number.isFinite(internalFanRpm) ? `${internalFanRpm} RPM` : "Unavailable")),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: calibrationLabel("Fan Power", calibrationPhase === "fan"), bottomSeparator: "none" },
-                fanPowerPresentation(fanMeasuredWatts, fanModelEstimatedWatts))),
+                calibrationValue(calibrationPhase === "fan", calibrationPercent, fanCalibrationFailed,
+                    fanPowerPresentation(fanMeasuredWatts, fanModelEstimatedWatts)))),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: calibrationLabel("Backlight Power (Est.)", calibrationPhase === "backlight"), bottomSeparator: "none" },
                 window.SP_REACT.createElement("span", { title: "Brightness-dependent power only; excludes fixed screen electronics" },
-                    formatWatts(backlightEstimatedWatts)))),
+                    calibrationValue(calibrationPhase === "backlight", calibrationPercent,
+                        backlightCalibrationFailed, formatWatts(backlightEstimatedWatts))))),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "CPU / GPU Temperature", bottomSeparator: "none" }, `${Number.isFinite(cpuTempC) ? cpuTempC + " °C" : "—"} / ${Number.isFinite(gpuTempC) ? gpuTempC + " °C" : "—"}`)),
         showGameReadings && window.SP_REACT.createElement(window.SP_REACT.Fragment, null,

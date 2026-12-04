@@ -31,9 +31,13 @@ NVME_ACTIVITY_MATCH = .05
 STEP_SECONDS = 1
 SAMPLE_INTERVAL = .1
 SCREEN_BRIGHTNESS_LEVELS = (50, 100)
-OBSERVATION_RUNTIME_SECONDS = 65
+OBSERVATION_RUNTIME_SECONDS = 80
 
 class CalibrationError(Exception):
+    pass
+
+
+class BrightnessDrift(CalibrationError):
     pass
 
 def ctl(*args, timeout=5, check=True):
@@ -225,12 +229,23 @@ def estimate(steps):
         'fitEndpoints': [reported(points[0]), reported(points[-1])],
     }
 
-def observe(read, sleep=time.sleep, monotonic=time.monotonic, seconds=RAMP_STEPS):
+def observe(read, sleep=time.sleep, monotonic=time.monotonic, seconds=RAMP_STEPS, on_window=None, on_drift=None):
     start = monotonic()
     steps = []
     previous_level = None
     for index in range(seconds):
-        samples = timed_snapshot(read, sleep, monotonic, start + index * STEP_SECONDS)
+        while True:
+            try:
+                samples = timed_snapshot(read, sleep, monotonic, start + index * STEP_SECONDS)
+                break
+            except BrightnessDrift:
+                if on_drift is None:
+                    raise
+                on_drift()
+                previous_level = None  # Drop the interrupted window and settle again.
+                start = monotonic() - index * STEP_SECONDS
+        if samples and on_window is not None:
+            on_window()
         row = average_step(samples)
         if row is None:
             previous_level = None
@@ -378,6 +393,35 @@ def active_calibration_phase(record=None):
         return None
 
 
+def calibration_readout(record=None):
+    record = matching_record() if record is None else record
+    phase = active_calibration_phase(record)
+    percent = record.get('progressPercent', 0)
+    return {
+        'calibrationPhase': phase,
+        'calibrationPercent': (percent if type(percent) is int and 0 <= percent < 100 else 0)
+                              if phase else None,
+        'fanCalibrationFailed': record.get('status') == 'error',
+        'backlightCalibrationFailed': record.get('status') in ('complete', 'error')
+                                      and not record.get('screenPower')
+                                      and bool(record.get('screenPowerMessage')),
+    }
+
+
+def track_calibration_phase(run_state, phase, total_windows):
+    windows = 0
+    write_state(curve_path(), {**run_state, 'phase': phase, 'progressPercent': 0})
+
+    def completed_window():
+        nonlocal windows
+        windows += 1
+        # A saved result, not the last sample, signifies completion.
+        progress = min(99, 100 * windows // total_windows)
+        write_state(curve_path(), {**run_state, 'phase': phase, 'progressPercent': progress})
+
+    return completed_window
+
+
 def saved_curve():
     data = matching_record()
     if data.get('status') != 'complete':
@@ -506,7 +550,8 @@ def estimate_screen_delta(before, after, fan_rpm):
     return max(results, key=lambda x: (x[0], x[1]))[2]
 
 
-def observe_at_brightness(read, percent=50, seconds=RAMP_STEPS, sleep=time.sleep, monotonic=time.monotonic):
+def observe_at_brightness(read, percent=50, seconds=RAMP_STEPS, sleep=time.sleep, monotonic=time.monotonic,
+                          on_window=None, safety_check=None):
     if percent not in SCREEN_BRIGHTNESS_LEVELS:
         raise CalibrationError('Unsupported brightness test level.')
     if not on_battery():
@@ -515,26 +560,63 @@ def observe_at_brightness(read, percent=50, seconds=RAMP_STEPS, sleep=time.sleep
         restore_brightness()
     dev = backlight_device()
     requested = dev / 'brightness'
-    maximum, original = number(dev / 'max_brightness'), number(requested)
-    if not 0 <= original <= maximum or maximum < 2:
+    maximum = number(dev / 'max_brightness')
+    if maximum < 2:
         raise CalibrationError('The backlight did not report a usable brightness range.')
     target = (maximum * percent + 50) // 100
+    writes, interrupted_windows, actual = 0, 0, None
+
+    def check():
+        if not on_battery():
+            raise CalibrationError('Power was reconnected during the backlight check.')
+        if safety_check is not None:
+            safety_check()
+
+    def settle():
+        nonlocal writes, actual
+        previous, steady_since = None, 0
+        for step in range(17):
+            check()
+            level = number(requested)
+            if level != target:
+                if not 0 <= level <= maximum or writes >= 3:
+                    raise CalibrationError('Could not hold the test brightness against automatic dimming.')
+                # Preserve the latest external request if the desktop/user
+                # changes brightness while PowerCell is measuring.
+                write_state(BRIGHTNESS_STATE, {'device': str(dev.resolve()), 'original': level,
+                                              'target': target, 'percent': percent})
+                if number(requested) != level:
+                    raise CalibrationError('The screen brightness changed before it could be held.')
+                requested.write_text(str(target))
+                writes += 1
+                previous = None
+            else:
+                observed = number(dev / 'actual_brightness')
+                if observed != previous or observed <= 0:
+                    previous, steady_since = observed, step
+                elif step - steady_since >= 6:
+                    actual = observed
+                    return
+            sleep(.2)
+        raise CalibrationError('The built-in backlight did not settle at the test setting.')
+
+    def recover_drift():
+        nonlocal interrupted_windows
+        interrupted_windows += 1
+        if interrupted_windows > 2:
+            raise CalibrationError('The screen would not hold a steady test brightness.')
+        settle()
+
+    def guarded_sample():
+        check()
+        if number(requested) != target or number(dev / 'actual_brightness') != actual:
+            raise BrightnessDrift('Screen brightness changed during the fixed-brightness check.')
+        return read()
+
     try:
-        if original != target:
-            write_state(BRIGHTNESS_STATE, {'device': str(dev.resolve()), 'original': original, 'target': target, 'percent': percent})
-            if number(requested) != original:
-                BRIGHTNESS_STATE.unlink()
-                raise CalibrationError('The screen brightness changed before the check.')
-            requested.write_text(str(target))
-        sleep(1.1)  # Let the display and cached ACPI battery draw settle.
-        actual = number(dev / 'actual_brightness')
-        if actual <= 0:
-            raise CalibrationError('The built-in screen is not lit for the backlight check.')
-        def guarded_sample():
-            if number(requested) != target or number(dev / 'actual_brightness') != actual:
-                raise CalibrationError('Screen brightness changed during the fixed-brightness check.')
-            return read()
-        return observe(guarded_sample, sleep, monotonic, seconds=seconds)
+        settle()
+        return observe(guarded_sample, sleep, monotonic, seconds=seconds, on_window=on_window,
+                       on_drift=recover_drift)
     finally:
         restore_brightness()
 
@@ -581,7 +663,7 @@ def restore_screen_test():
         restore_screen_fan()
 
 
-def screen_power_check(dev, read, sleep=time.sleep, monotonic=time.monotonic):
+def screen_power_check(dev, read, sleep=time.sleep, monotonic=time.monotonic, on_window=None):
     fan, gpu = dev
     target = round(stock_fan_max() / 2)
     if not active(STOCK) or max(number(fan / 'fan1_input'), number(fan / 'fan1_target')) > target:
@@ -607,13 +689,12 @@ def screen_power_check(dev, read, sleep=time.sleep, monotonic=time.monotonic):
             check_screen_fan_safety(fan, gpu)
             if number(fan / 'fan1_input') < target - 500:
                 raise CalibrationError('The fan fell below the screen test speed.')
-            return read()
         # Change only the backlight; do not render or change screen content.
         windows = []
         for percent in SCREEN_BRIGHTNESS_LEVELS:
-            if number(backlight / 'brightness') != original_level:
-                raise CalibrationError('Screen brightness changed between test levels.')
-            windows.append(observe_at_brightness(guarded, percent, seconds=5, sleep=sleep, monotonic=monotonic))
+            windows.append(observe_at_brightness(read, percent, seconds=5, sleep=sleep,
+                                                monotonic=monotonic, on_window=on_window,
+                                                safety_check=guarded))
         result = estimate_screen_delta(*windows, target)
         dim_levels = {int(row['brightness'][0][1]) for row in windows[0] if len(row['brightness']) == 1}
         bright_levels = {int(row['brightness'][0][1]) for row in windows[1] if len(row['brightness']) == 1}
@@ -700,8 +781,6 @@ def main():
             return
         run_state = {'status': 'running', 'generation': GENERATION,
                      'bootId': current_boot(), 'startedMonotonic': time.monotonic()}
-        if previous_fan is None:
-            write_state(curve_path(), {**run_state, 'phase': 'fan'})
         last_ticks, last_time = None, None
         def sample_phase():
             nonlocal last_ticks, last_time
@@ -714,9 +793,10 @@ def main():
         screen_result = None
         screen_error = None
         if passive is None:
+            fan_window = track_calibration_phase(run_state, "fan", 3 * RAMP_STEPS)
             points = []
             for _ in range(2):
-                points.extend(observe(sample_phase))
+                points.extend(observe(sample_phase, on_window=fan_window))
                 try:
                     passive = estimate(points)
                     break
@@ -724,7 +804,7 @@ def main():
                     last_error = e
             try:
                 if passive is None:
-                    screen_result = estimate(observe_at_brightness(sample_phase))
+                    screen_result = estimate(observe_at_brightness(sample_phase, on_window=fan_window))
             except (CalibrationError, OSError, ValueError) as e:
                 if BRIGHTNESS_STATE.exists():
                     raise  # The stop hook retries; do not report success.
@@ -732,8 +812,8 @@ def main():
         screen_delta, reverse_error = previous_screen, None
         if screen_delta is None:
             try:
-                write_state(curve_path(), {**run_state, 'phase': 'backlight'})
-                screen_delta = screen_power_check(dev, sample_phase)
+                screen_window = track_calibration_phase(run_state, 'backlight', 5 * len(SCREEN_BRIGHTNESS_LEVELS))
+                screen_delta = screen_power_check(dev, sample_phase, on_window=screen_window)
             except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
                 if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
                     raise  # Let the independent systemd stop hook retry restoration.

@@ -386,7 +386,7 @@ def get_performance_snapshot():
   fan_supply = read_fan_supply() or {}
   thermal['fanMeasuredWatts'] = fan_supply.get('watts')
   thermal['backlightEstimatedWatts'] = fan_calibration.estimate_backlight_watts()
-  thermal['calibrationPhase'] = fan_calibration.active_calibration_phase()
+  thermal.update(fan_calibration.calibration_readout())
   return {
     **budget,
     **thermal,

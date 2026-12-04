@@ -37,7 +37,7 @@ class BacklightCalibrationTest(unittest.TestCase):
     def test_screen_sweep_and_proportional_readout(self):
         observed = []
 
-        def phase(read, *_args, seconds):
+        def phase(read, *_args, seconds, on_window=None, on_drift=None):
             level = read()
             observed.append((level, seconds))
             return [{'rpm': 3650, 'apuWatts': 5.0, 'storage': 0.0, 'brightness': [(self.dev.name, str(level))],
@@ -59,7 +59,7 @@ class BacklightCalibrationTest(unittest.TestCase):
             self.assertIsNone(cal.estimate_backlight_watts())
 
     def test_interrupted_max_brightness_preserves_new_user_selection(self):
-        def interrupted(read, *_args, seconds):
+        def interrupted(read, *_args, seconds, on_window=None, on_drift=None):
             read()
             (self.dev / 'brightness').write_text('64')
             return read()
@@ -132,5 +132,43 @@ class BacklightCalibrationTest(unittest.TestCase):
             self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'fan', 'status': 'waiting'}))
             self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'fan', 'bootId': 'old-boot'}))
             self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'unknown'}))
-        with patch.object(cal.time, 'monotonic', return_value=100):
+        with patch.object(cal.time, 'monotonic', return_value=115):
             self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'fan'}))
+
+    def test_fixed_test_reasserts_brightness_and_replaces_interrupted_window(self):
+        calls = []
+        progress = []
+        def snapshot(read, *_):
+            calls.append(read())
+            if len(calls) == 1:
+                (self.dev / 'brightness').write_text('70')
+                read()  # Drop this window, then retry after reasserting 50%.
+            return [(3650, 3.0, 5.0, [(self.dev.name, str(read()))], 0)] * 5
+        with patch.object(cal, 'timed_snapshot', side_effect=snapshot):
+            rows = cal.observe_at_brightness(lambda: cal.number(self.dev / 'brightness'),
+                    seconds=3, sleep=lambda _: None, on_window=lambda: progress.append(1))
+        self.assertEqual(calls, [128, 128, 128, 128])
+        self.assertEqual(len(progress), 3)
+        self.assertEqual(len(rows), 2)  # First step conditions the battery cache.
+        self.assertEqual(cal.number(self.dev / 'brightness'), 70)
+        self.assertFalse(cal.BRIGHTNESS_STATE.exists())
+
+    def test_progress_uses_collected_windows_and_never_mislists_a_failure(self):
+        result = self.root / 'calibration.json'
+        state = {'status': 'running', 'bootId': 'this-boot', 'startedMonotonic': 30}
+        with patch.object(cal, 'curve_path', return_value=result), \
+             patch.object(cal, 'current_boot', return_value='this-boot'), \
+             patch.object(cal.time, 'monotonic', return_value=40):
+            advance = cal.track_calibration_phase(state, 'backlight', 10)
+            self.assertEqual(cal.calibration_readout(cal.read_state(result))['calibrationPercent'], 0)
+            for _ in range(4):
+                advance()
+            self.assertEqual(cal.calibration_readout(cal.read_state(result))['calibrationPercent'], 40)
+            for _ in range(6):
+                advance()
+            self.assertEqual(cal.calibration_readout(cal.read_state(result))['calibrationPercent'], 99)
+        self.assertEqual(cal.calibration_readout({'status': 'error'}), {
+            'calibrationPhase': None, 'calibrationPercent': None, 'fanCalibrationFailed': True,
+            'backlightCalibrationFailed': False})
+        self.assertTrue(cal.calibration_readout({'status': 'complete',
+                       'screenPowerMessage': 'Brightness drift'})['backlightCalibrationFailed'])
