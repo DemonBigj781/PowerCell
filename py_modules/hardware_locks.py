@@ -19,13 +19,7 @@ LEGACY_ADVANCED_KEYS = (
 
 
 def default_hardware_locks():
-  return {
-    'gpu': {
-      'enabled': False,
-      'allowOverclock': False,
-      'maximum': STOCK_LIMITS['gpu'],
-    },
-  }
+  return {}
 
 
 def _is_number(value):
@@ -54,7 +48,9 @@ def _first_gpu_od_range():
       re.MULTILINE,
     )
     if match:
-      return int(match.group(1)), int(match.group(2))
+      minimum, maximum = map(int, match.groups())
+      if 0 < minimum <= maximum:
+        return minimum, maximum
   return None
 
 
@@ -78,7 +74,9 @@ def _detect_deck_tdp_max():
     slow = _read_int(dev + '/power1_cap_max')
     fast = _read_int(dev + '/power2_cap_max')
     if slow is not None and fast is not None and slow > 0 and fast > 0:
-      caps.append(min(slow, fast) // 1000000)
+      limit = min(slow, fast) // 1000000
+      if limit > 0:
+        caps.append(limit)
   return min(caps) if caps else None
 
 
@@ -100,7 +98,7 @@ def detect_hardware_limits():
 
   gpu_range = _first_gpu_od_range()
   detected_gpu_min = gpu_range[0] if gpu_range else 200
-  detected_gpu_max = gpu_range[1] if gpu_range else STOCK_LIMITS['gpu']
+  detected_gpu_max = gpu_range[1] if gpu_range else None
 
   return normalize_detected_limits({
     'tdp': {
@@ -123,6 +121,7 @@ def detect_hardware_limits():
       'minimum': detected_gpu_min,
       'stockMaximum': STOCK_LIMITS['gpu'],
       'detectedMaximum': detected_gpu_max,
+      'driverReported': detected_gpu_max is not None,
       'step': 50,
       'unit': 'MHz',
     },
@@ -140,8 +139,8 @@ def normalize_detected_limits(limits):
   for domain, stock_maximum in STOCK_LIMITS.items():
     raw = (limits or {}).get(domain, {})
     detected_maximum = raw.get('detectedMaximum')
-    if not _is_number(detected_maximum) or detected_maximum <= 0 or (domain == 'gpu' and detected_maximum < stock_maximum):
-      detected_maximum = stock_maximum if domain != 'cpu' else None
+    if not _is_number(detected_maximum) or detected_maximum <= 0:
+      detected_maximum = None
     minimum = raw.get('minimum', defaults[domain]['minimum'])
     if not _is_number(minimum) or minimum <= 0:
       minimum = defaults[domain]['minimum']
@@ -164,62 +163,16 @@ def normalize_detected_limits(limits):
   return normalized
 
 
-def _normalize_domain(raw, default, limit, permission_key):
-  raw = raw if isinstance(raw, dict) else {}
-  permission = bool(raw.get(permission_key, default[permission_key]))
-  enabled = bool(raw.get('enabled', default['enabled']))
-  allowed_maximum = limit['stockMaximum']
-  if permission and limit['extendedAvailable']:
-    allowed_maximum = limit['detectedMaximum']
-
-  # Locks now apply the detected ceiling directly instead of requiring a
-  # second manually-entered cap.
-  if enabled:
-    maximum = allowed_maximum
-  else:
-    maximum = raw.get('maximum', default['maximum'])
-    if not _is_number(maximum):
-      maximum = default['maximum']
-    maximum = max(limit['minimum'], min(maximum, allowed_maximum))
-
-  return {
-    'enabled': enabled,
-    permission_key: permission,
-    'maximum': maximum,
-  }
-
-
 def normalize_hardware_locks(raw_locks, detected_limits=None):
-  defaults = default_hardware_locks()
-  limits = normalize_detected_limits(detected_limits or detect_hardware_limits())
-  raw_locks = raw_locks if isinstance(raw_locks, dict) else {}
-
-  return {
-    'gpu': _normalize_domain(
-      raw_locks.get('gpu'),
-      defaults['gpu'],
-      limits['gpu'],
-      'allowOverclock',
-    ),
-  }
+  # All ceilings now come from Linux, not per-domain lock preferences.
+  return {}
 
 
 def migrate_legacy_advanced(advanced, detected_limits=None):
   original = deepcopy(advanced) if isinstance(advanced, dict) else {}
   migrated = deepcopy(original)
   migrated.pop('enableTdpControl', None)  # Absence enables TDP in the existing backend.
-  locks = deepcopy(migrated.get('hardwareLocks', default_hardware_locks()))
-
-  locks.pop('tdp', None)  # Drop the retired preference from saved settings.
-  locks.pop('cpu', None)  # CPU follows the Linux ceiling, like TDP.
-  if migrated.get('deckCustomGpuMaxEnabled') is True:
-    locks.setdefault('gpu', {})['allowOverclock'] = True
-  if _is_number(migrated.get('deckCustomGpuMax')):
-    locks.setdefault('gpu', {})['maximum'] = migrated['deckCustomGpuMax']
-
-  locks.setdefault('gpu', {})['enabled'] = bool(locks.get('gpu', {}).get('enabled', False))
-
-  migrated['hardwareLocks'] = normalize_hardware_locks(locks, detected_limits)
+  migrated.pop('hardwareLocks', None)
   for key in LEGACY_ADVANCED_KEYS:
     migrated.pop(key, None)
 
@@ -260,12 +213,14 @@ def apply_saved_hardware_lock_ceilings(profile, settings=None, detected_limits=N
 def apply_hardware_lock_ceilings(profile, locks, detected_limits=None):
   effective = deepcopy(profile) if isinstance(profile, dict) else {}
   limits = normalize_detected_limits(detected_limits or detect_hardware_limits())
-  locks = normalize_hardware_locks(locks, limits)
 
   # The ceiling is always active but never creates a profile power setting.
   profile_tdp = effective.get('tdp')
-  if _is_number(profile_tdp):
-    effective['tdp'] = min(profile_tdp, limits['tdp']['detectedMaximum'])
+  tdp_ceiling = limits['tdp']['detectedMaximum']
+  if tdp_ceiling is None:
+    effective.pop('tdp', None)
+  elif _is_number(profile_tdp):
+    effective['tdp'] = min(profile_tdp, tdp_ceiling)
 
   cpu_ceiling = limits['cpu']['detectedMaximum']
   profile_max = effective.get('maxCpuFrequency')
@@ -280,42 +235,24 @@ def apply_hardware_lock_ceilings(profile, locks, detected_limits=None):
       effective['minCpuFrequency'] = maximum
     effective['maxCpuFrequency'] = maximum
 
-  gpu_lock = locks['gpu']
-  gpu_ceiling = limits['gpu']['detectedMaximum'] \
-    if gpu_lock['allowOverclock'] else limits['gpu']['stockMaximum']
-  if gpu_lock['enabled']:
-    gpu_ceiling = min(gpu_ceiling, gpu_lock['maximum'])
-  if gpu_lock['enabled'] or not gpu_lock['allowOverclock']:
-    maximum = gpu_ceiling
-    gpu_mode = effective.get('gpuMode')
-    if gpu_mode == 'FIXED':
-      fixed = effective.get('fixedGpuFrequency')
-      if gpu_lock['enabled'] and (
-        not _is_number(fixed) or fixed > maximum
-      ):
-        effective['gpuMode'] = 'RANGE'
-        effective['minGpuFrequency'] = limits['gpu']['minimum']
-        effective['maxGpuFrequency'] = maximum
-      else:
-        effective['fixedGpuFrequency'] = min(fixed, maximum) \
-          if _is_number(fixed) else maximum
-    elif gpu_mode != 'BATTERY':
-      minimum = effective.get('minGpuFrequency')
-      if not _is_number(minimum):
-        minimum = limits['gpu']['minimum']
-      if gpu_lock['enabled'] and minimum > maximum:
-        minimum = maximum
-      else:
-        minimum = max(limits['gpu']['minimum'], min(minimum, maximum))
-      profile_max = effective.get('maxGpuFrequency')
-      profile_max = min(profile_max, maximum) \
-        if _is_number(profile_max) else maximum
-      effective['gpuMode'] = 'RANGE'
-      effective['minGpuFrequency'] = minimum
-      effective['maxGpuFrequency'] = max(minimum, profile_max)
-    elif gpu_lock['enabled']:
-      effective['gpuMode'] = 'RANGE'
-      effective['minGpuFrequency'] = limits['gpu']['minimum']
-      effective['maxGpuFrequency'] = maximum
+  gpu = limits['gpu']
+  gpu_ceiling = gpu['detectedMaximum']
+  gpu_fields = ('minGpuFrequency', 'maxGpuFrequency', 'fixedGpuFrequency')
+  if gpu_ceiling is None:
+    for key in gpu_fields:
+      effective.pop(key, None)
+  else:
+    # Negative/zero values encode native GPU modes; clamp only actual clocks.
+    for key in gpu_fields:
+      value = effective.get(key)
+      if _is_number(value) and value > 0:
+        effective[key] = min(max(value, gpu['minimum']), gpu_ceiling)
+    fixed = effective.get('fixedGpuFrequency')
+    if effective.get('gpuMode') == 'FIXED' and _is_number(fixed) and fixed > 0:
+      effective['minGpuFrequency'] = fixed
+      effective['maxGpuFrequency'] = fixed
+    minimum, maximum = (effective.get(key) for key in gpu_fields[:2])
+    if _is_number(minimum) and _is_number(maximum) and 0 < maximum < minimum:
+      effective['minGpuFrequency'] = maximum
 
   return effective

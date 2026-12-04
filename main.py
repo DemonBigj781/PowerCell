@@ -77,8 +77,12 @@ class Plugin:
             settings['maxTdp'] = max_tdp
             settings['minTdp'] = min_tdp
 
-          gpu_min, gpu_max = get_gpu_frequency_range()
-          if (gpu_min and gpu_max):
+          if device_utils.is_steam_deck():
+            gpu = settings['hardwareLockInfo']['limits']['gpu']
+            gpu_min, gpu_max = gpu['minimum'], gpu['detectedMaximum']
+          else:
+            gpu_min, gpu_max = get_gpu_frequency_range()
+          if gpu_min and gpu_max:
             settings['minGpuFrequency'] = gpu_min
             settings['maxGpuFrequency'] = gpu_max
       except Exception as e:
@@ -104,9 +108,13 @@ class Plugin:
     plugin_utils.set_values_for_game_id(gameId)
   
   async def persist_tdp(self, tdp, gameId):
+    if device_utils.is_steam_deck() and hardware_locks.detect_hardware_limits()['tdp']['detectedMaximum'] is None:
+      return False
     plugin_utils.persist_tdp(tdp, gameId)
 
   async def persist_gpu(self, minGpuFrequency, maxGpuFrequency, gameId):
+    if device_utils.is_steam_deck() and hardware_locks.detect_hardware_limits()['gpu']['detectedMaximum'] is None:
+      return False
     plugin_utils.persist_gpu(minGpuFrequency, maxGpuFrequency, gameId)
 
   async def set_power_governor(self, powerGovernorInfo, gameId):
@@ -224,6 +232,11 @@ class Plugin:
   async def set_max_tdp(self):
     settings = get_saved_settings()
     max_tdp = settings.get('maxTdp')
+    if device_utils.is_steam_deck():
+      ceiling = hardware_locks.detect_hardware_limits()['tdp']['detectedMaximum']
+      if ceiling is None:
+        return False
+      max_tdp = min(max_tdp, ceiling) if isinstance(max_tdp, int) else None
     if (max_tdp and max_tdp > 10):
       cpu_utils.set_tdp(max_tdp)
 

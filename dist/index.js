@@ -18816,14 +18816,12 @@ const initialState$1 = {
     pollRate: DEFAULT_POLL_RATE, // milliseconds
     pluginVersionNum: "",
     hardwareLockInfo: {
-        locks: {
-            gpu: { enabled: false, allowOverclock: false, maximum: 1600 },
-        },
+        locks: {},
         limits: {
             tdp: {
                 minimum: 3,
                 stockMaximum: 15,
-                detectedMaximum: 15,
+                detectedMaximum: null,
                 extendedAvailable: false,
                 step: 1,
                 unit: "W",
@@ -18839,7 +18837,7 @@ const initialState$1 = {
             gpu: {
                 minimum: 200,
                 stockMaximum: 1600,
-                detectedMaximum: 1600,
+                detectedMaximum: null,
                 extendedAvailable: false,
                 step: 50,
                 unit: "MHz",
@@ -20982,17 +20980,18 @@ const TdpRange = () => {
     const [maxTdp, setMaxTdp] = useMaxTdp();
     const isIntel = useIsIntel();
     const maxSupportedTdpValue = useMaxSupportedTdpValue();
-    const maximumCeiling = Number.isFinite(maxSupportedTdpValue) && maxSupportedTdpValue > 0 ? maxSupportedTdpValue : 15;
+    const maximumCeiling = maxSupportedTdpValue;
     const minimumCeiling = Math.min(12, Math.max(0, maximumCeiling - 1));
     if (isIntel) {
         // intel provides TDP limit values, custom TDP range is unnecessary
         return null;
     }
+    if (!Number.isFinite(maximumCeiling) || maximumCeiling <= 0) return null;
     const title = "TDP Range";
     return (window.SP_REACT.createElement(DeckySection, { title: title },
         window.SP_REACT.createElement(ErrorBoundary, { title: "Tdp Range" },
             window.SP_REACT.createElement(DeckyRow, null,
-                window.SP_REACT.createElement(TdpRangeSlider, { tdpRange: [MIN_TDP_RANGE, 12], label: t('TDP_RANGE_MIN_TDP', 'Minimum TDP'), value: minTdp, onChange: setMinTdp })),
+                window.SP_REACT.createElement(TdpRangeSlider, { tdpRange: [Math.min(MIN_TDP_RANGE, maximumCeiling), Math.min(12, maximumCeiling)], label: t('TDP_RANGE_MIN_TDP', 'Minimum TDP'), value: minTdp, onChange: setMinTdp })),
             window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(TdpRangeSlider, { tdpRange: [minimumCeiling, maximumCeiling], label: t('TDP_RANGE_MAX_TDP', 'Max TDP'), value: maxTdp, onChange: setMaxTdp })))));
 };
@@ -21122,7 +21121,8 @@ const useSetGpuFrequency$1 = () => {
 };
 const GpuFixedSlider = () => {
     const { min, max } = useSelector(getGpuFrequencyRangeSelector);
-    const currentFrequency = useSelector(getCurrentFixedGpuFrequencySelector);
+    const savedFrequency = useSelector(getCurrentFixedGpuFrequencySelector);
+    const currentFrequency = savedFrequency > 0 ? Math.min(Math.max(min, savedFrequency), max) : max;
     const setFreq = useSetGpuFrequency$1();
     if (!(min && max) || currentFrequency < 1) {
         return window.SP_REACT.createElement("span", null, t('GPU_UNSUPPORTED', 'Unsupported on this device.'));
@@ -21132,11 +21132,13 @@ const GpuFixedSlider = () => {
 
 const Gpu = () => {
     const isIntel = useIsIntel();
+    const { max } = useSelector(getGpuFrequencyRangeSelector);
+    const { gpuMode } = useGpuMode();
+    if (!max) return null;
     if (isIntel) {
         // intel currently doesn't support manual GPU clocks on iGPU
         return null;
     }
-    const { gpuMode } = useGpuMode();
     return (window.SP_REACT.createElement(ErrorBoundary, { title: "GPU" },
         !isIntel && (window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(GpuModeSlider, { showSeparator: gpuMode == GpuModes.BALANCE }))),
@@ -21179,45 +21181,19 @@ const useIsDesktop = () => {
     return isDesktop;
 };
 
-const HardwareLockGroup = ({ title, permissionLabel, permissionDescription, lockLabel, sliderLabel, permissionPath, enabledPath, maximumPath, permissionKey, lock, limit, update, }) => {
-    const permissionEnabled = Boolean(lock[permissionKey]);
-    const maximum = permissionEnabled && limit.extendedAvailable
-        ? limit.detectedMaximum
-        : limit.stockMaximum;
-    const value = Math.min(lock.maximum, maximum);
-    const permissionUnavailable = !limit.extendedAvailable;
-    return (window.SP_REACT.createElement(DeckySection, { title: title },
-        window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyToggle, { label: permissionLabel, description: permissionUnavailable
-                    ? t("HARDWARE_LOCK_EXTENDED_UNAVAILABLE", "No extended limit was reported by the BIOS or kernel.")
-                    : permissionDescription, checked: permissionEnabled, disabled: permissionUnavailable, onChange: (enabled) => update(permissionPath, enabled), bottomSeparator: "none" })),
-        window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyToggle, { label: lockLabel, checked: lock.enabled, onChange: (enabled) => update(enabledPath, enabled), bottomSeparator: "none" })),
-        lock.enabled && (window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: sliderLabel, bottomSeparator: "none" }, `${value} ${limit.unit} (auto-detected)`)))));
-};
 const HardwareLocks = () => {
-    const dispatch = useDispatch();
     const deviceName = useDeviceName();
-    const { advancedState } = useSelector(getAdvancedOptionsInfoSelector);
-    const hardwareLockInfo = useSelector(hardwareLockInfoSelector);
-    if (!isSteamDeck(deviceName)) {
-        return null;
-    }
-    const update = (path, value) => dispatch(updateAdvancedOption({ statePath: path, value, deviceName }));
-    const locks = {
-        gpu: lodashExports.get(advancedState, "hardwareLocks.gpu", hardwareLockInfo.locks.gpu),
-    };
-    return (window.SP_REACT.createElement(DeckySection, { title: t("HARDWARE_LOCKS_TITLE", "Hardware Locks") },
-        window.SP_REACT.createElement(DeckySection, { title: t("HARDWARE_LOCK_POWER_TITLE", "Power") },
-            window.SP_REACT.createElement(DeckyRow, null,
-                window.SP_REACT.createElement(DeckyField, { label: "Max TDP Ceiling", bottomSeparator: "none" },
-                    `${hardwareLockInfo.limits.tdp.detectedMaximum} W (${hardwareLockInfo.limits.tdp.driverReported ? "Linux" : "fallback"})`))),
-        window.SP_REACT.createElement(DeckySection, { title: t("HARDWARE_LOCK_CPU_TITLE", "CPU") },
-            window.SP_REACT.createElement(DeckyRow, null,
-                window.SP_REACT.createElement(DeckyField, { label: "Max CPU Ceiling", bottomSeparator: "none" },
-                    Number.isFinite(hardwareLockInfo.limits.cpu.detectedMaximum) ? `${hardwareLockInfo.limits.cpu.detectedMaximum} MHz (Linux)` : "Disabled · Linux did not report a ceiling"))),
-        window.SP_REACT.createElement(HardwareLockGroup, { title: t("HARDWARE_LOCK_GPU_TITLE", "GPU"), permissionLabel: t("HARDWARE_LOCK_GPU_OVERCLOCK", "Enable GPU Overclock"), permissionDescription: t("HARDWARE_LOCK_GPU_OVERCLOCK_DESC", "Allow a GPU ceiling above the stock 1600 MHz limit."), lockLabel: t("HARDWARE_LOCK_GPU_ENABLE", "Lock GPU Maximum"), sliderLabel: t("HARDWARE_LOCK_GPU_MAXIMUM", "GPU Maximum"), permissionPath: HardwareLockPaths.GPU_ALLOW_OVERCLOCK, enabledPath: HardwareLockPaths.GPU_ENABLED, maximumPath: HardwareLockPaths.GPU_MAXIMUM, permissionKey: "allowOverclock", lock: locks.gpu, limit: hardwareLockInfo.limits.gpu, update: update })));
+    const { limits } = useSelector(hardwareLockInfoSelector);
+    if (!isSteamDeck(deviceName)) return null;
+    const ceiling = (label, limit) => window.SP_REACT.createElement(DeckyRow, null,
+        window.SP_REACT.createElement(DeckyField, { label, bottomSeparator: "none" },
+            Number.isFinite(limit.detectedMaximum)
+                ? `${limit.detectedMaximum} ${limit.unit} (Linux)`
+                : "Disabled · Linux did not report a ceiling"));
+    return window.SP_REACT.createElement(DeckySection, { title: t("HARDWARE_LOCKS_TITLE", "Hardware Locks") },
+        ceiling("Max TDP Ceiling", limits.tdp),
+        ceiling("Max CPU Ceiling", limits.cpu),
+        ceiling("Max GPU Ceiling", limits.gpu));
 };
 
 const calculateDisabled = (option, advancedState) => {
@@ -21686,7 +21662,9 @@ const useSetGpuFrequency = () => {
 const GpuRangeSliders = ({ showSeparator }) => {
     const isIntel = useIsIntel();
     const { min, max } = useSelector(getGpuFrequencyRangeSelector);
-    const { currentMin, currentMax } = useSelector(getCurrentGpuFrequencySelector);
+    const saved = useSelector(getCurrentGpuFrequencySelector);
+    const currentMax = saved.currentMax > 0 ? Math.min(Math.max(min, saved.currentMax), max) : max;
+    const currentMin = saved.currentMin > 0 ? Math.min(Math.max(min, saved.currentMin), currentMax) : min;
     const { setMinFreq, setMaxFreq } = useSetGpuFrequency();
     if (isIntel) {
         return null;
