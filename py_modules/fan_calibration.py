@@ -32,7 +32,9 @@ NVME_ACTIVITY_MATCH = .05
 STEP_SECONDS = 1
 SAMPLE_INTERVAL = .1
 CALIBRATION_LEVELS = (20, 40, 60, 80, 100)
-LEVEL_SAMPLE_SECONDS = 5
+NORMALIZATION_SECONDS = 1
+FAN_PASSES = 3
+BACKLIGHT_PASSES = 4
 OBSERVATION_RUNTIME_SECONDS = 155
 
 class CalibrationError(Exception):
@@ -519,8 +521,13 @@ def restore_brightness():
         raise CalibrationError('The original screen brightness could not be verified.')
     requested = dev / 'brightness'
     # A user or desktop change wins; never overwrite a new request.
-    if (brightness_matches(number(requested), target, maximum)
-            and not brightness_matches(original, target, maximum)):
+    current = number(requested)
+    prior = record.get('priorPercent')
+    prior_target = ((maximum * prior + 50) // 100
+                    if prior in (0, 35, 50, *CALIBRATION_LEVELS) else None)
+    ours = brightness_matches(current, target, maximum) or (
+        prior_target is not None and brightness_matches(current, prior_target, maximum))
+    if ours and not brightness_matches(original, current, maximum):
         requested.write_text(str(original))
         if not brightness_matches(number(requested), original, maximum):
             raise CalibrationError('The original screen brightness did not restore.')
@@ -711,53 +718,123 @@ def calibration_fan_control(fan, gpu, first_target, first_ceiling):
         restore_screen_test()
 
 
-def settle_fan(fan, gpu, target, ceiling, sleep):
-    check_screen_fan_safety(fan, gpu, ceiling)
-    (fan / 'fan1_target').write_text(str(target))
-    consecutive = 0
-    for _ in range(32):
-        check_screen_fan_safety(fan, gpu, ceiling)
-        if abs(number(fan / 'fan1_input') - target) <= 250:
-            consecutive += 1
-            if consecutive >= 2:
+@contextmanager
+def backlight_sequence():
+    if BRIGHTNESS_STATE.exists():
+        restore_brightness()
+    dev = backlight_device()
+    requested = dev / 'brightness'
+    maximum, original = number(dev / 'max_brightness'), number(requested)
+    if maximum < 2 or not 0 <= original <= maximum:
+        raise CalibrationError('Invalid backlight range.')
+    previous = None
+
+    def set_level(percent):
+        nonlocal previous, original
+        target = (maximum * percent + 50) // 100
+        now = number(requested)
+        if not 0 <= now <= maximum:
+            raise CalibrationError('Invalid backlight setting.')
+        was_ours = previous is not None and brightness_matches(now, (maximum * previous + 50) // 100, maximum)
+        if not was_ours:
+            original = now
+        if not brightness_matches(now, target, maximum):
+            journal = {'device': str(dev.resolve()), 'original': original, 'target': target, 'percent': percent}
+            if was_ours:
+                journal['priorPercent'] = previous
+            write_state(BRIGHTNESS_STATE, journal)
+            if number(requested) != now:
+                raise BrightnessHoldError('The screen brightness changed before it could be held.')
+            requested.write_text(str(target))
+        previous = percent
+
+    def state(percent):
+        if not brightness_matches(number(requested), (maximum * percent + 50) // 100, maximum):
+            return None
+        actual = number(dev / 'actual_brightness')
+        if (actual == 0 if percent == 0 else actual > 0):
+            return (dev.name, str(actual))
+        return None
+
+    try:
+        yield set_level, state
+    finally:
+        restore_brightness()
+
+
+class UnsettledWindow(CalibrationError):
+    pass
+
+
+def sample_calibration_pass(configure, sensors_ready, read, sleep=time.sleep,
+                            monotonic=time.monotonic, on_window=None):
+    # Apply, normalize for one full second, then sample for one second.
+    # Missing or changed readings are discarded without extending the slot.
+    def monitor_until(index, until):
+        for _ in range(12):
+            remaining = until - monotonic()
+            if remaining <= 0:
                 return
-        else:
-            consecutive = 0
-        sleep(.25)
-    raise CalibrationError(f'The fan did not settle near {target} RPM.')
+            sensors_ready(index)  # Also checks temperature and power source.
+            sleep(min(SAMPLE_INTERVAL, remaining))
+        remaining = until - monotonic()
+        if remaining > 0:
+            sleep(remaining)
 
-
-def require_calibration_speed(fan, gpu, target, ceiling):
-    check_screen_fan_safety(fan, gpu, ceiling)
-    if abs(number(fan / 'fan1_input') - target) > 450:
-        raise CalibrationError(f'The fan could not hold the {target} RPM test speed.')
+    rows = []
+    for index in range(len(CALIBRATION_LEVELS)):
+        configure(index)
+        sample_at = monotonic() + NORMALIZATION_SECONDS
+        end = sample_at + STEP_SECONDS
+        monitor_until(index, sample_at)
+        anchor = sensors_ready(index)
+        def sample():
+            if sensors_ready(index) != anchor:
+                raise UnsettledWindow()
+            row = read()
+            if row[3] != (anchor,):
+                raise UnsettledWindow()
+            return row
+        row = None
+        if anchor is not None and monotonic() < end:
+            try:
+                row = average_step(timed_snapshot(sample, sleep, monotonic, sample_at))
+            except UnsettledWindow:
+                pass
+        monitor_until(index, end)
+        rows.append(row)
+        if row is not None and on_window is not None:
+            on_window()
+    return rows
 
 
 def fan_power_check(dev, read, sleep=time.sleep, monotonic=time.monotonic, on_window=None, brightness=100):
     fan, gpu = dev
     maximum = stock_fan_max()
     targets = [round(maximum * percent / 100) for percent in CALIBRATION_LEVELS]
-    # Do not force a lower setting just to overcome minor idle tach/target
-    # variation. At the first step never exceed 100 RPM above the 20% target.
     targets[0] = max(targets[0], min(targets[0] + 100, number(fan / 'fan1_target')))
     ceilings = (54000, 60000, 66000, 66000, 66000)
-    target, ceiling = targets[0], ceilings[0]
     windows = []
-    with calibration_fan_control(fan, gpu, target, ceiling):
-        settle_fan(fan, gpu, target, ceiling, sleep)
-        def verify():
-            require_calibration_speed(fan, gpu, target, ceiling)
-        with hold_brightness(read, brightness, sleep, verify) as (sample, recover):
-            for index, (target, ceiling) in enumerate(zip(targets, ceilings)):
-                if index:
-                    settle_fan(fan, gpu, target, ceiling, sleep)
-                steps = observe(sample, sleep, monotonic, seconds=LEVEL_SAMPLE_SECONDS,
-                                on_window=on_window, on_drift=recover)
-                if not steps:
-                    raise CalibrationError(f'No stable samples at {CALIBRATION_LEVELS[index]}% fan speed.')
-                windows.extend(steps)
-        result = estimate(windows)
-        return {**result, 'fanPercentLevels': list(CALIBRATION_LEVELS), 'fixedBrightnessPercent': brightness}
+    with calibration_fan_control(fan, gpu, targets[0], ceilings[0]), backlight_sequence() as (set_light, light_state):
+        def configure(index):
+            check_screen_fan_safety(fan, gpu, ceilings[index])
+            set_light(brightness)
+            (fan / 'fan1_target').write_text(str(targets[index]))
+
+        def ready(index):
+            check_screen_fan_safety(fan, gpu, ceilings[index])
+            return light_state(brightness) if abs(number(fan / 'fan1_input') - targets[index]) <= 250 else None
+
+        last_error = None
+        for _ in range(FAN_PASSES):
+            windows.extend(row for row in sample_calibration_pass(configure, ready, read, sleep,
+                                                                  monotonic, on_window) if row is not None)
+            try:
+                result = estimate(windows)
+                return {**result, 'fanPercentLevels': list(CALIBRATION_LEVELS), 'fixedBrightnessPercent': brightness}
+            except PowerFitError as e:
+                last_error = e
+        raise last_error
 
 
 def fit_backlight_sweep(windows, fan_rpm):
@@ -788,35 +865,53 @@ def fit_backlight_sweep(windows, fan_rpm):
 def screen_power_check(dev, read, sleep=time.sleep, monotonic=time.monotonic, on_window=None, fan_off=False):
     fan, gpu = dev
     target = 0 if fan_off else stock_fan_max()
+    ceiling = 54000 if fan_off else 66000
     backlight = backlight_device()
 
-    def sweep(guarded):
-        windows = []
-        for percent in CALIBRATION_LEVELS:
-            windows.append(observe_at_brightness(read, percent, seconds=LEVEL_SAMPLE_SECONDS,
-                              sleep=sleep, monotonic=monotonic, on_window=on_window, safety_check=guarded))
-        result = fit_backlight_sweep(windows, target)
-        return {**result, 'backlightPercentRange': list(CALIBRATION_LEVELS),
-                'backlightDevice': backlight.name, 'fixedFanPercent': 0 if fan_off else 100}
+    def sweep():
+        windows = [[] for _ in CALIBRATION_LEVELS]
+        with backlight_sequence() as (set_light, light_state):
+            def configure(index):
+                check_screen_fan_safety(fan, gpu, ceiling)
+                if not fan_off and number(fan / 'fan1_target') != target:
+                    (fan / 'fan1_target').write_text(str(target))
+                set_light(CALIBRATION_LEVELS[index])
+
+            def ready(index):
+                check_screen_fan_safety(fan, gpu, ceiling)
+                actual = number(fan / 'fan1_input')
+                if fan_off:
+                    if actual != 0 or number(fan / 'fan1_target') > 10:
+                        raise CalibrationError('Fan-off fallback skipped because Auto needs cooling.')
+                elif abs(actual - target) > 250:
+                    return None
+                return light_state(CALIBRATION_LEVELS[index])
+
+            if fan_off:
+                ready(0)
+            last_error = None
+            for _ in range(BACKLIGHT_PASSES):
+                rows = sample_calibration_pass(configure, ready, read, sleep, monotonic, on_window)
+                for bucket, row in zip(windows, rows):
+                    if row is not None:
+                        bucket.append(row)
+                try:
+                    result = fit_backlight_sweep(windows, target)
+                    return {**result, 'backlightPercentRange': list(CALIBRATION_LEVELS),
+                            'backlightDevice': backlight.name, 'fixedFanPercent': 0 if fan_off else 100}
+                except PowerFitError as e:
+                    last_error = e
+            raise last_error
 
     if fan_off:
-        # Observe a naturally stopped fan. Auto must always remain in control;
-        # if it wants cooling, do not try to hold or return the fan to zero.
         if not active(STOCK):
             raise CalibrationError('The fan-off fallback requires stock automatic cooling.')
-        def guard_stopped():
-            check_screen_fan_safety(fan, gpu, 54000)
-            if number(fan / 'fan1_input') != 0 or number(fan / 'fan1_target') > 10:
-                raise CalibrationError('Fan-off fallback skipped because Auto needs cooling.')
-        guard_stopped()
-        result = sweep(guard_stopped)
+        result = sweep()
         if not active(STOCK):
             raise CalibrationError('Automatic cooling stopped during the fan-off observation.')
         return result
-
-    with calibration_fan_control(fan, gpu, target, 66000):
-        settle_fan(fan, gpu, target, 66000, sleep)
-        return sweep(lambda: require_calibration_speed(fan, gpu, target, 66000))
+    with calibration_fan_control(fan, gpu, target, ceiling):
+        return sweep()
 
 
 def start(retry=False):
@@ -908,7 +1003,7 @@ def main():
         fan_fallback_note = screen_fallback_note = None
         if result is None:
             try:
-                fan_window = track_calibration_phase(run_state, 'fan', LEVEL_SAMPLE_SECONDS * len(CALIBRATION_LEVELS))
+                fan_window = track_calibration_phase(run_state, 'fan', FAN_PASSES * len(CALIBRATION_LEVELS))
                 result = fan_power_check(dev, sample_phase, on_window=fan_window)
             except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
                 if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
@@ -918,7 +1013,7 @@ def main():
         screen_delta, reverse_error = previous_screen, None
         if screen_delta is None:
             try:
-                screen_window = track_calibration_phase(run_state, 'backlight', LEVEL_SAMPLE_SECONDS * len(CALIBRATION_LEVELS))
+                screen_window = track_calibration_phase(run_state, 'backlight', BACKLIGHT_PASSES * len(CALIBRATION_LEVELS))
                 screen_delta = screen_power_check(dev, sample_phase, on_window=screen_window)
             except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
                 if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
@@ -930,7 +1025,7 @@ def main():
         # fallback bypasses thermal, power-source, or cooling safety checks.
         if result is None and fan_fallback:
             try:
-                fan_window = track_calibration_phase(run_state, 'fan', LEVEL_SAMPLE_SECONDS * len(CALIBRATION_LEVELS))
+                fan_window = track_calibration_phase(run_state, 'fan', FAN_PASSES * len(CALIBRATION_LEVELS))
                 result = fan_power_check(dev, sample_phase, on_window=fan_window, brightness=0)
             except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
                 if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
@@ -938,7 +1033,7 @@ def main():
                 fan_fallback_note = str(e)
         if screen_delta is None and screen_fallback:
             try:
-                screen_window = track_calibration_phase(run_state, 'backlight', LEVEL_SAMPLE_SECONDS * len(CALIBRATION_LEVELS))
+                screen_window = track_calibration_phase(run_state, 'backlight', BACKLIGHT_PASSES * len(CALIBRATION_LEVELS))
                 screen_delta = screen_power_check(dev, sample_phase, on_window=screen_window, fan_off=True)
                 reverse_error = None
             except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:

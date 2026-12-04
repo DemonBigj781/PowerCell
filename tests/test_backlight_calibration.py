@@ -44,20 +44,24 @@ class BacklightCalibrationTest(unittest.TestCase):
         self.enterContext(patch.object(cal, 'number', side_effect=simulated_number))
         self.enterContext(patch.object(cal, 'active', return_value=True))
 
+    def clock(self):
+        elapsed = [0.0]
+        def sleep(seconds):
+            elapsed[0] += seconds
+        return elapsed, sleep, lambda: elapsed[0]
+
     def test_screen_sweep_and_proportional_readout(self):
         observed = []
 
-        def phase(read, *_args, seconds, on_window=None, on_drift=None):
-            level = read()
-            rpm = cal.number(self.fan / 'fan1_input')
-            observed.append((level, rpm, seconds))
-            return [{'rpm': rpm, 'apuWatts': 5.0, 'storage': 0.0, 'brightness': ((self.dev.name, str(level)),),
-                     'residualWatts': 3.0 + level * .004}] * seconds
-
-        with patch.object(cal, 'observe', side_effect=phase):
-            result = cal.screen_power_check((self.fan, self.root),
-                     lambda: cal.number(self.dev / 'actual_brightness'), sleep=lambda _: None)
-        self.assertEqual(observed, [(x, 7300, 5) for x in (51, 102, 153, 204, 255)])
+        elapsed, sleep, clock = self.clock()
+        def read():
+            level = cal.number(self.dev / 'actual_brightness')
+            return (cal.number(self.fan / 'fan1_input'), 3.0 + level * .004, 5.0,
+                    ((self.dev.name, str(level)),), 0.0)
+        result = cal.screen_power_check((self.fan, self.root), read, sleep=sleep, monotonic=clock,
+                on_window=lambda: observed.append((cal.number(self.dev / 'brightness'), read()[0])))
+        self.assertEqual(observed, [(x, 7300) for x in (51, 102, 153, 204, 255)] * 3)
+        self.assertAlmostEqual(elapsed[0], 30)
         self.assertEqual(result['screenDeltaWatts'], 0.82)
         self.assertEqual(result['usableBrightnessLevels'], 5)
         self.assertEqual(self.commands, ['stop', 'start'])
@@ -205,18 +209,15 @@ class BacklightCalibrationTest(unittest.TestCase):
         observed = []
         (self.fan / 'fan1_target').write_text('1460')
         (self.fan / 'fan1_input').write_text('1490')
-        def phase(read, *_args, seconds, **_kwargs):
-            level = read()
+        elapsed, sleep, clock = self.clock()
+        def read():
+            level = cal.number(self.dev / 'actual_brightness')
             rpm = cal.number(self.fan / 'fan1_input')
-            observed.append((level, rpm, seconds))
-            return [{'rpm': rpm, 'apuWatts': 5.0, 'batteryWatts': 8.0, 'storage': 0.0, 'samples': 10,
-                     'brightness': ((self.dev.name, str(level)),),
-                     'residualWatts': 3.0 + 1.3 * (rpm / 7300) ** 3}] * seconds
-
-        with patch.object(cal, 'observe', side_effect=phase):
-            result = cal.fan_power_check((self.fan, self.root),
-                     lambda: cal.number(self.dev / 'brightness'), sleep=lambda _: None)
-        self.assertEqual(observed, [(255, x, 5) for x in (1460, 2920, 4380, 5840, 7300)])
+            return (rpm, 3.0 + 1.3 * (rpm / 7300) ** 3, 5.0, ((self.dev.name, str(level)),), 0.0)
+        result = cal.fan_power_check((self.fan, self.root), read, sleep=sleep, monotonic=clock,
+                    on_window=lambda: observed.append((cal.number(self.dev / 'brightness'), read()[0])))
+        self.assertEqual(observed, [(255, x) for x in (1460, 2920, 4380, 5840, 7300)])
+        self.assertAlmostEqual(elapsed[0], 10)
         self.assertAlmostEqual(result['cubicModelAtFullWatts'], 1.3)
         self.assertEqual(self.commands, ['stop', 'start'])
         self.assertEqual(cal.number(self.dev / 'brightness'), 87)
@@ -257,15 +258,11 @@ class BacklightCalibrationTest(unittest.TestCase):
         for name in ('fan1_input', 'fan1_target'):
             (self.fan / name).write_text('0')
 
-        def phase(_read, level, **kwargs):
-            kwargs['safety_check']()
-            return [{'brightness': ((self.dev.name, str(level)),),
-                     'rpm': 0, 'storage': None, 'apuWatts': 4.0,
-                     'residualWatts': 3 + level / 100}] * 5
-
-        with patch.object(cal, 'observe_at_brightness', side_effect=phase):
-            result = cal.screen_power_check((self.fan, self.root), lambda: None,
-                                           sleep=lambda _: None, fan_off=True)
+        _, sleep, clock = self.clock()
+        def read():
+            level = cal.number(self.dev / 'actual_brightness')
+            return (0, 3 + level / 100, 4.0, ((self.dev.name, str(level)),), None)
+        result = cal.screen_power_check((self.fan, self.root), read, sleep=sleep, monotonic=clock, fan_off=True)
         self.assertEqual(result['fixedFanPercent'], 0)
         self.assertEqual(self.commands, [])
         (self.fan / 'fan1_input').write_text('1500')
@@ -293,3 +290,28 @@ class BacklightCalibrationTest(unittest.TestCase):
             cal.main()
         self.assertEqual(calls, [('fan', 100), ('screen', False), ('fan', 0), ('screen', True)])
         self.assertEqual(cal.read_state(result_path)['status'], 'complete')
+
+    def test_each_measurement_starts_one_full_second_after_settings_are_applied(self):
+        elapsed, sleep, clock = self.clock()
+        applied, observations = [], []
+        def configure(index):
+            sleep(.015)  # Time spent writing the setting is not normalization.
+            applied.append(elapsed[0])
+        def ready(index):
+            return ((self.dev.name, str(index)) if index != 2 else None)
+        def read():
+            index = len(applied) - 1
+            observations.append((index, elapsed[0]))
+            return (1500, 2.0, 5.0, ((self.dev.name, str(index)),), None)
+        result = cal.sample_calibration_pass(configure, ready, read, sleep, clock)
+        self.assertTrue(observations)
+        self.assertTrue(all(applied[i]+1 <= t < applied[i]+2 for i, t in observations))
+        self.assertEqual([i for i, row in enumerate(result) if row is not None], [0, 1, 3, 4])
+        self.assertAlmostEqual(elapsed[0], 10.075)
+
+    def test_brightness_restores_on_interrupted_transition(self):
+        with cal.backlight_sequence() as (set_level, _):
+            set_level(20)
+            state = cal.read_state(cal.BRIGHTNESS_STATE)
+            cal.write_state(cal.BRIGHTNESS_STATE, {**state, 'percent': 40, 'target': 102, 'priorPercent': 20})
+        self.assertEqual(cal.number(self.dev / 'brightness'), 87)
