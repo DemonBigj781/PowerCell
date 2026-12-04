@@ -21487,6 +21487,14 @@ const usePowerControlsEnabled = () => {
     const { advancedState } = useSelector(getAdvancedOptionsInfoSelector);
     return advancedState[AdvancedOptionsEnum.ENABLE_POWER_CONTROL];
 };
+const batteryPresentation = (watts) => {
+    if (!Number.isFinite(watts)) return { text: "Unavailable", direction: "Battery reading unavailable" };
+    const magnitude = Math.abs(watts).toFixed(2);
+    if (magnitude === "0.00") return { text: "0.00 W", direction: "No net battery draw" };
+    return watts > 0
+        ? { text: magnitude + " W", direction: "Charging", color: "#7bdc8d" }
+        : { text: magnitude + " W", direction: "Discharging", color: "#ff8b8b" };
+};
 const PerformanceReadout = () => {
     const [snapshot, setSnapshot] = SP_REACT.useState({});
     SP_REACT.useEffect(() => {
@@ -21511,6 +21519,7 @@ const PerformanceReadout = () => {
         nvmePowerState, nvmeRatedWatts, batteryNetWatts,
         pdContractWatts, internalFanRpm, cpuTempC, gpuTempC, fanExtraEstimatedWatts } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
+    const battery = batteryPresentation(batteryNetWatts);
     return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "CPU Clock", bottomSeparator: "none" }, cpuClockMHz ? `${cpuClockMHz} MHz` : "Unavailable")),
@@ -21521,7 +21530,8 @@ const PerformanceReadout = () => {
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "NVMe State Rating", bottomSeparator: "none" }, Number.isFinite(nvmeRatedWatts) ? `PS${nvmePowerState}: ${nvmeRatedWatts} W max (estimated)` : "Unavailable")),
         window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: "BATT (+ charging / − battery draw)", bottomSeparator: "none" }, formatWatts(batteryNetWatts))),
+            window.SP_REACT.createElement(DeckyField, { label: "Battery", bottomSeparator: "none" },
+                window.SP_REACT.createElement("span", { style: { color: battery.color }, title: battery.direction, "aria-label": battery.direction + ": " + battery.text }, battery.text))),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "USB-C Contract (limit)", bottomSeparator: "none" }, formatWatts(pdContractWatts))),
         window.SP_REACT.createElement(DeckyRow, null,

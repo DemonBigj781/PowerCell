@@ -170,21 +170,55 @@ def _nvme_reported_state():
     pass
   return _nvme_state
 
-def _battery_net_watts():
-  base = '/sys/class/power_supply/BAT1/'
-  status = _read_text(base + 'status')
-  microvolts = _read_int(base + 'voltage_now')
-  microamps = _read_int(base + 'current_now')
-  if microvolts is None or microvolts <= 0 or microamps is None:
+def _battery_sample_watts(sample):
+  def number(key):
+    try:
+      return int(sample[key])
+    except (KeyError, TypeError, ValueError):
+      return None
+
+  if sample.get('PRESENT') == '0':
     return None
-  if status != _read_text(base + 'status'):
+  status = sample.get('STATUS')
+  voltage, current, power = (number(key) for key in
+                            ('VOLTAGE_NOW', 'CURRENT_NOW', 'POWER_NOW'))
+  if status in ('Full', 'Not charging'):
+    if (current == 0 and power in (None, 0)) or (power == 0 and current is None):
+      return 0.0
     return None
-  if status in ('Full', 'Not charging') and microamps == 0:
-    return 0.0
   if status not in ('Charging', 'Discharging'):
     return None
-  watts = abs(microvolts * microamps) / 1e12
+  if power is not None:
+    watts = abs(power) / 1e6
+  elif voltage is not None and voltage > 0 and current is not None:
+    watts = abs(voltage * current) / 1e12
+  else:
+    return None
   return watts if status == 'Charging' or watts == 0 else -watts
+
+
+def _battery_net_watts():
+  base = '/sys/class/power_supply/BAT1/'
+  # Read the kernel's grouped status and measurements before trying individual files.
+  # This avoids mismatched charging states when AC is connected or disconnected.
+  raw = _read_text(base + 'uevent') or ''
+  sample = {}
+  for line in raw.splitlines():
+    key, sep, value = line.partition('=')
+    if sep and key.startswith('POWER_SUPPLY_'):
+      sample[key.removeprefix('POWER_SUPPLY_')] = value
+  watts = _battery_sample_watts(sample)
+  if watts is not None or sample.get('PRESENT') == '0':
+    return watts
+  status = _read_text(base + 'status')
+  sample = {
+    'STATUS': status,
+    'PRESENT': _read_text(base + 'present'),
+    'VOLTAGE_NOW': _read_int(base + 'voltage_now'),
+    'CURRENT_NOW': _read_int(base + 'current_now'),
+    'POWER_NOW': _read_int(base + 'power_now'),
+  }
+  return _battery_sample_watts(sample) if status == _read_text(base + 'status') else None
 
 def _pd_contract_watts():
   if _read_int('/sys/class/power_supply/ACAD/online') != 1:
