@@ -294,28 +294,13 @@ class Plugin:
   async def get_fan_supply(self):
     return telemetry.read_fan_supply()
 
-  async def get_fan_power_reference(self):
-    return fan_calibration.validate_manual_reference(get_saved_settings().get('fanPowerReference'))
-
   async def set_fan_power_reference(self, reference):
-    if reference is None:
-      persist_setting('fanPowerReference', None)
-      return {'status': 'saved', 'reference': None}
-    valid = fan_calibration.validate_manual_reference(reference)
-    if valid is None:
-      return {'status': 'error', 'message': 'Enter measured values from 1–10,000 RPM and above 0–20 W.'}
-    persist_setting('fanPowerReference', valid)
-    if get_saved_settings().get('fanPowerReference') != valid:
-      return {'status': 'error', 'message': 'The fan power reference could not be saved.'}
-    return {'status': 'saved', 'reference': valid}
+    # A cached old frontend cannot change measured or calibrated values.
+    return {'status': 'error', 'message': 'Fan wattage and RPM are read-only.'}
 
   async def get_performance_snapshot(self):
     try:
-      snapshot = telemetry.get_performance_snapshot()
-      reference = get_saved_settings().get('fanPowerReference')
-      snapshot['fanManualEstimatedWatts'] = fan_calibration.estimate_manual_at_rpm(
-        snapshot.get('internalFanRpm'), reference)
-      return snapshot
+      return telemetry.get_performance_snapshot()
     except Exception as e:
       decky_plugin.logger.error(f"main#get_performance_snapshot {e}")
       return {}
@@ -338,7 +323,10 @@ class Plugin:
     migrations.migrate_hardware_locks()
     powertools_backend.start_backend()
     try:
-      prior = get_saved_settings().get('fanCalibrationLifecycle')
+      saved = get_saved_settings()
+      if saved.get('fanPowerReference') is not None:
+        persist_setting('fanPowerReference', None)
+      prior = saved.get('fanCalibrationLifecycle')
       lifecycle, allowed = fan_calibration.prepare_startup(prior)
       if lifecycle != prior:
         persist_setting('fanCalibrationLifecycle', lifecycle)

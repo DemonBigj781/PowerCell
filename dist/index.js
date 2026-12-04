@@ -21112,59 +21112,29 @@ const UpdateAndReloadPowerCell = () => {
             }
         }, "Update and Reload PowerCell"));
 };
-const getFanPowerReference = callable("get_fan_power_reference");
 const getFanSupply = callable("get_fan_supply");
-const setFanPowerReference = callable("set_fan_power_reference");
 const FanPowerReference = () => {
-    const [rpm, setRpm] = SP_REACT.useState("");
-    const [watts, setWatts] = SP_REACT.useState("");
-    const [saved, setSaved] = SP_REACT.useState(null);
     const [supply, setSupply] = SP_REACT.useState(null);
-    const [busy, setBusy] = SP_REACT.useState(true);
-    const [error, setError] = SP_REACT.useState("");
+    const [calibration, setCalibration] = SP_REACT.useState(null);
     SP_REACT.useEffect(() => {
         let mounted = true;
         getFanSupply().then(next => { if (mounted) setSupply(next); }).catch(() => {});
-        getFanPowerReference().then(next => {
-            if (!mounted) return;
-            setSaved(next);
-            setRpm(next ? String(next.rpm) : "");
-            setWatts(next ? String(next.watts) : "");
-        }).catch(() => { if (mounted) setError("Could not read the saved reference."); })
-          .finally(() => { if (mounted) setBusy(false); });
-        return () => { mounted = false; };
+        const refresh = () => getFanCalibrationStatus().then(next => {
+            if (mounted) setCalibration(next);
+        }).catch(() => {});
+        refresh();
+        const timer = window.setInterval(refresh, 1500);
+        return () => { mounted = false; window.clearInterval(timer); };
     }, []);
-    const next = { rpm: Number(rpm), watts: Number(watts) };
-    const valid = Number.isInteger(next.rpm) && next.rpm >= 1 && next.rpm <= 10000
-        && Number.isFinite(next.watts) && next.watts > 0 && next.watts <= 20;
-    const save = async (reference) => {
-        setBusy(true);
-        setError("");
-        try {
-            const result = await setFanPowerReference(reference);
-            if (result?.status !== "saved") {
-                setError(result?.message || "Could not save the reference.");
-                return;
-            }
-            setSaved(result.reference);
-            if (!reference) { setRpm(""); setWatts(""); }
-        } catch {
-            setError("Could not save the reference.");
-        } finally { setBusy(false); }
-    };
-    const field = (label, value, onChange, inputMode) => window.SP_REACT.createElement(DeckyRow, null,
-        DFL.TextField ? window.SP_REACT.createElement(DFL.TextField, { label, value, onChange: event => onChange(event?.target?.value ?? event), inputMode, disabled: busy })
-            : window.SP_REACT.createElement("label", null, label, window.SP_REACT.createElement("input", { value, inputMode, disabled: busy, onChange: event => onChange(event.target.value) })));
-    return window.SP_REACT.createElement(DeckySection, { title: "Fan Power Reference" },
+    const hasEstimate = calibration?.status === "complete" && Number.isFinite(calibration.higherRpm)
+        && Number.isFinite(calibration.cubicModelAtFullWatts);
+    return window.SP_REACT.createElement(DeckySection, { title: "Fan Power" },
         window.SP_REACT.createElement(ArrowToggleButton, { cacheKey: "powerCell.fanPowerReferenceDropdown" },
             window.SP_REACT.createElement(DeckyRow, null, window.SP_REACT.createElement(DeckyField, { label: "Detected fan supply", bottomSeparator: "none" },
                 Number.isFinite(supply?.volts) ? `${supply.volts.toFixed(2)} V${Number.isFinite(supply.watts) ? ` · ${supply.watts.toFixed(2)} W (sensor sample)` : ""}` : "Unknown · no identified fan voltage sensor")),
-            window.SP_REACT.createElement(DeckyRow, null, window.SP_REACT.createElement(DeckyField, { label: "Manual reference", bottomSeparator: "none" },
-                error || (saved ? `${saved.watts} W at ${saved.rpm} RPM` : "Not set. Enter a measured wattage and its RPM, not a nameplate rating."))),
-            field("Measured watts", watts, setWatts, "decimal"),
-            field("RPM at measurement", rpm, setRpm, "numeric"),
-            window.SP_REACT.createElement(DeckyRow, null, window.SP_REACT.createElement(DeckyButton, { layout: "below", disabled: busy || !valid, onClick: () => save(next) }, "Save Fan Reference")),
-            saved && window.SP_REACT.createElement(DeckyRow, null, window.SP_REACT.createElement(DeckyButton, { layout: "below", disabled: busy, onClick: () => save(null) }, "Clear Fan Reference"))));
+            window.SP_REACT.createElement(DeckyRow, null, window.SP_REACT.createElement(DeckyField, { label: "Calibration estimate", bottomSeparator: "none" },
+                hasEstimate ? `${calibration.cubicModelAtFullWatts.toFixed(2)} W at ${calibration.higherRpm} observed RPM`
+                    : calibration?.status === "running" ? "Observing fan power…" : calibration?.message || "No estimate available"))));
 };
 
 const AdvancedOptions = () => {
@@ -21556,7 +21526,7 @@ const PerformanceReadout = () => {
     }, []);
     const { cpuClockMHz, gpuClockMHz, powerWatts, fps, frameMs, focus,
         nvmePowerState, nvmeRatedWatts, batteryNetWatts, batteryState,
-        pdContractWatts, internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanManualEstimatedWatts } = snapshot || {};
+        pdContractWatts, internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
     const battery = batteryPresentation(batteryNetWatts, batteryState);
     return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
@@ -21574,7 +21544,7 @@ const PerformanceReadout = () => {
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "USB-C Contract (limit)", bottomSeparator: "none" }, formatWatts(pdContractWatts))),
         window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: "Internal Fan", bottomSeparator: "none" }, Number.isFinite(internalFanRpm) ? `${internalFanRpm} RPM${Number.isFinite(fanManualEstimatedWatts) ? " · " + fanManualEstimatedWatts.toFixed(2) + " W (manual ref. est.)" : Number.isFinite(fanModelEstimatedWatts) ? " · " + fanModelEstimatedWatts.toFixed(2) + " W fan (est.)" : ""}` : "Unavailable")),
+            window.SP_REACT.createElement(DeckyField, { label: "Internal Fan", bottomSeparator: "none" }, Number.isFinite(internalFanRpm) ? `${internalFanRpm} RPM${Number.isFinite(fanModelEstimatedWatts) ? " · " + fanModelEstimatedWatts.toFixed(2) + " W fan (est.)" : ""}` : "Unavailable")),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "CPU / GPU Temperature", bottomSeparator: "none" }, `${Number.isFinite(cpuTempC) ? cpuTempC + " °C" : "—"} / ${Number.isFinite(gpuTempC) ? gpuTempC + " °C" : "—"}`)),
         window.SP_REACT.createElement(HardwareLimits, null),

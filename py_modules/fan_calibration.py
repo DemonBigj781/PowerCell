@@ -279,16 +279,6 @@ def status():
     return matching_record() or {'status': 'idle'}
 
 
-def validate_manual_reference(value):
-    if not isinstance(value, dict):
-        return None
-    rpm, watts = value.get('rpm'), value.get('watts')
-    if type(rpm) is not int or not 0 < rpm <= 10000:
-        return None
-    if type(watts) not in (int, float) or not 0 < watts <= 20:
-        return None
-    return {'rpm': rpm, 'watts': watts}
-
 def saved_curve():
     data = matching_record()
     if data.get('status') != 'complete':
@@ -320,23 +310,6 @@ def estimate_model_at_rpm(rpm):
         lo, hi, extra = bounds
         if lo <= rpm <= hi:
             return round(extra * (rpm / hi)**3 / (1 - (lo / hi)**3), 2)
-    return None
-
-def estimate_manual_at_rpm(rpm, reference):
-    reference = validate_manual_reference(reference)
-    if not reference or not isinstance(rpm, (int, float)):
-        return None
-    # A measured reference is directly usable near the measured speed.
-    if abs(rpm - reference['rpm']) <= 100:
-        return round(reference['watts'], 2)
-    bounds = calibrated_range()
-    if bounds:
-        lo, hi, extra = bounds
-        # Anchor the sweep only if the manual point is within its measured window.
-        if lo <= rpm <= hi and lo <= reference['rpm'] <= hi:
-            offset = reference['watts'] - extra * cubic_fraction(reference['rpm'], lo, hi)
-            if offset > 0:
-                return round(offset + extra * cubic_fraction(rpm, lo, hi), 2)
     return None
 
 def start():
