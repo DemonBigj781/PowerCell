@@ -31,7 +31,17 @@ class BacklightCalibrationTest(unittest.TestCase):
         }.items():
             self.enterContext(patch.object(cal, key, value))
         self.commands = []
-        self.enterContext(patch.object(cal, 'ctl', side_effect=lambda action, _: self.commands.append(action)))
+        self.manual = False
+        def command(action, _):
+            self.commands.append(action)
+            self.manual = action == 'stop'
+        self.enterContext(patch.object(cal, 'ctl', side_effect=command))
+        number = cal.number
+        def simulated_number(path):
+            if self.manual and path == self.fan / 'fan1_input':
+                return number(self.fan / 'fan1_target')
+            return number(path)
+        self.enterContext(patch.object(cal, 'number', side_effect=simulated_number))
         self.enterContext(patch.object(cal, 'active', return_value=True))
 
     def test_screen_sweep_and_proportional_readout(self):
@@ -39,22 +49,24 @@ class BacklightCalibrationTest(unittest.TestCase):
 
         def phase(read, *_args, seconds, on_window=None, on_drift=None):
             level = read()
-            observed.append((level, seconds))
-            return [{'rpm': 3650, 'apuWatts': 5.0, 'storage': 0.0, 'brightness': [(self.dev.name, str(level))],
-                     'residualWatts': 3.0 if level == 128 else 3.6}] * seconds
+            rpm = cal.number(self.fan / 'fan1_input')
+            observed.append((level, rpm, seconds))
+            return [{'rpm': rpm, 'apuWatts': 5.0, 'storage': 0.0, 'brightness': ((self.dev.name, str(level)),),
+                     'residualWatts': 3.0 + level * .004}] * seconds
 
         with patch.object(cal, 'observe', side_effect=phase):
             result = cal.screen_power_check((self.fan, self.root),
                      lambda: cal.number(self.dev / 'actual_brightness'), sleep=lambda _: None)
-        self.assertEqual(observed, [(128, 5), (255, 5)])
-        self.assertEqual(result['screenDeltaWatts'], 0.6)
+        self.assertEqual(observed, [(x, 7300, 5) for x in (51, 102, 153, 204, 255)])
+        self.assertEqual(result['screenDeltaWatts'], 0.82)
+        self.assertEqual(result['usableBrightnessLevels'], 5)
         self.assertEqual(self.commands, ['stop', 'start'])
         self.assertEqual(cal.number(self.dev / 'brightness'), 87)
         self.assertFalse(cal.BRIGHTNESS_STATE.exists())
         with patch.object(cal, 'matching_record', return_value={'status': 'error', 'screenPower': result}):
-            self.assertEqual(cal.estimate_backlight_watts(), 0.41)
+            self.assertEqual(cal.estimate_backlight_watts(), 0.35)
             (self.dev / 'brightness').write_text('255')
-            self.assertEqual(cal.estimate_backlight_watts(), 1.20)
+            self.assertEqual(cal.estimate_backlight_watts(), 1.02)
         with patch.object(cal, 'matching_record', return_value={}):
             self.assertIsNone(cal.estimate_backlight_watts())
 
@@ -132,7 +144,7 @@ class BacklightCalibrationTest(unittest.TestCase):
             self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'fan', 'status': 'waiting'}))
             self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'fan', 'bootId': 'old-boot'}))
             self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'unknown'}))
-        with patch.object(cal.time, 'monotonic', return_value=115):
+        with patch.object(cal.time, 'monotonic', return_value=200):
             self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'fan'}))
 
     def test_fixed_test_reasserts_brightness_and_replaces_interrupted_window(self):
@@ -188,3 +200,96 @@ class BacklightCalibrationTest(unittest.TestCase):
         rows = [{'rpm': value} for value in (1466, 1500, 1500, 1505, 1526)]
         with self.assertRaisesRegex(cal.CalibrationError, '1466 to 1526 RPM'):
             cal.estimate(rows)
+
+    def test_fan_sweep_uses_five_speeds_at_full_brightness_and_restores_auto(self):
+        observed = []
+        (self.fan / 'fan1_target').write_text('1460')
+        (self.fan / 'fan1_input').write_text('1490')
+        def phase(read, *_args, seconds, **_kwargs):
+            level = read()
+            rpm = cal.number(self.fan / 'fan1_input')
+            observed.append((level, rpm, seconds))
+            return [{'rpm': rpm, 'apuWatts': 5.0, 'batteryWatts': 8.0, 'storage': 0.0, 'samples': 10,
+                     'brightness': ((self.dev.name, str(level)),),
+                     'residualWatts': 3.0 + 1.3 * (rpm / 7300) ** 3}] * seconds
+
+        with patch.object(cal, 'observe', side_effect=phase):
+            result = cal.fan_power_check((self.fan, self.root),
+                     lambda: cal.number(self.dev / 'brightness'), sleep=lambda _: None)
+        self.assertEqual(observed, [(255, x, 5) for x in (1460, 2920, 4380, 5840, 7300)])
+        self.assertAlmostEqual(result['cubicModelAtFullWatts'], 1.3)
+        self.assertEqual(self.commands, ['stop', 'start'])
+        self.assertEqual(cal.number(self.dev / 'brightness'), 87)
+
+    def test_fan_sweep_does_not_reduce_cooling_auto_is_requesting(self):
+        (self.fan / 'fan1_target').write_text('2271')
+        before = cal.number(self.dev / 'brightness')
+        with self.assertRaisesRegex(cal.CalibrationError, 'Automatic cooling'):
+            cal.fan_power_check((self.fan, self.root), lambda: None, sleep=lambda _: None)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(cal.number(self.dev / 'brightness'), before)
+        self.assertFalse(cal.SCREEN_FAN_STATE.exists())
+
+    def test_high_temperature_during_fan_sweep_restores_auto_without_a_result(self):
+        (self.fan / 'fan1_target').write_text('1460')
+        (self.fan / 'fan1_input').write_text('1490')
+        def safety(*_):
+            if self.manual:
+                raise cal.CalibrationError('Temperature limit')
+        with patch.object(cal, 'check_screen_fan_safety', side_effect=safety):
+            with self.assertRaisesRegex(cal.CalibrationError, 'Temperature limit'):
+                cal.fan_power_check((self.fan, self.root), lambda: None, sleep=lambda _: None)
+        self.assertEqual(self.commands, ['stop', 'start'])
+        self.assertEqual(cal.number(self.dev / 'brightness'), 87)
+        self.assertFalse(cal.SCREEN_FAN_STATE.exists())
+
+    def test_zero_backlight_fallback_restores_previous_setting(self):
+        def sample(read, *_args, **_kwargs):
+            self.assertEqual(cal.number(self.dev / 'brightness'), 0)
+            return read()
+        with patch.object(cal, 'observe', side_effect=sample):
+            result = cal.observe_at_brightness(lambda: 42, percent=0, sleep=lambda _: None)
+        self.assertEqual(result, 42)
+        self.assertEqual(cal.number(self.dev / 'brightness'), 87)
+        self.assertFalse(cal.BRIGHTNESS_STATE.exists())
+
+    def test_fan_off_fallback_observes_auto_and_never_commands_zero(self):
+        for name in ('fan1_input', 'fan1_target'):
+            (self.fan / name).write_text('0')
+
+        def phase(_read, level, **kwargs):
+            kwargs['safety_check']()
+            return [{'brightness': ((self.dev.name, str(level)),),
+                     'rpm': 0, 'storage': None, 'apuWatts': 4.0,
+                     'residualWatts': 3 + level / 100}] * 5
+
+        with patch.object(cal, 'observe_at_brightness', side_effect=phase):
+            result = cal.screen_power_check((self.fan, self.root), lambda: None,
+                                           sleep=lambda _: None, fan_off=True)
+        self.assertEqual(result['fixedFanPercent'], 0)
+        self.assertEqual(self.commands, [])
+        (self.fan / 'fan1_input').write_text('1500')
+        with self.assertRaisesRegex(cal.CalibrationError, 'Auto needs cooling'):
+            cal.screen_power_check((self.fan, self.root), lambda: None, fan_off=True)
+        self.assertEqual(self.commands, [])
+
+    def test_worker_attempts_fallbacks_only_after_both_primary_sweeps(self):
+        calls = []
+        result_path = self.root / 'calibration.json'
+        def fan(*_args, brightness=100, **_kwargs):
+            calls.append(('fan', brightness))
+            if brightness == 100:
+                raise cal.PowerFitError('Insufficient matched fan samples.')
+            return {'baselineRpm': 1460, 'fixedBrightnessPercent': 0}
+        def screen(*_args, fan_off=False, **_kwargs):
+            calls.append(('screen', fan_off))
+            if not fan_off:
+                raise cal.PowerFitError('Insufficient matched brightness samples.')
+            return {'fixedFanPercent': 0}
+        with patch.object(cal, 'GENERATION', 'a'*32), patch.object(cal, 'curve_path', return_value=result_path), \
+             patch.object(cal, 'sensors', return_value=(self.fan, self.root)), \
+             patch.object(cal.signal, 'signal'), patch.object(cal, 'fan_power_check', side_effect=fan), \
+             patch.object(cal, 'screen_power_check', side_effect=screen):
+            cal.main()
+        self.assertEqual(calls, [('fan', 100), ('screen', False), ('fan', 0), ('screen', True)])
+        self.assertEqual(cal.read_state(result_path)['status'], 'complete')

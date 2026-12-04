@@ -21217,7 +21217,7 @@ const FanObservationStatus = () => {
     const retry = status?.retryOnUnplug ? " · Retries on next unplug" : "";
     const watts = status?.screenPower?.screenDeltaWatts;
     const message = Number.isFinite(watts)
-        ? `${summary} · Backlight change${status.screenPower.backlightPercentRange?.join(',') === '50,100' ? ' (50% to 100%)' : ''}: ${watts.toFixed(2)} W (est.) at ${status.screenPower.fanRpm} RPM`
+        ? `${summary} · Backlight change${status.screenPower.backlightPercentRange?.length === 5 ? ' (20% to 100%)' : (status.screenPower.backlightPercentRange?.join(',') === '50,100' ? ' (50% to 100%)' : '')}: ${watts.toFixed(2)} W (est.) at ${status.screenPower.fanRpm} RPM`
         : summary;
     return window.SP_REACT.createElement(DeckyRow, null,
         window.SP_REACT.createElement(DeckyField, { label: "Fan Calibration", bottomSeparator: "none" }, message + retry));
