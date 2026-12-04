@@ -18885,6 +18885,7 @@ const settingsSlice = createSlice({
             state.initialLoad = false;
             state.cpuVendor = cpuVendor;
             state.systemLanguage = systemLanguage;
+            state.deviceFormFactor = action.payload.deviceFormFactor || "unknown";
             state.supportsCustomAcPowerManagement = supportsCustomAcPowerManagement;
             if (action.payload.advanced) {
                 lodashExports.merge(state.advanced, action.payload.advanced);
@@ -21255,6 +21256,8 @@ const OtaUpdates = () => {
     const systemLang = useSelector(getSystemLangSelector);
     const scalingDriver = useSelector(selectScalingDriver);
     const deviceName = useDeviceName();
+    const formFactor = useSelector(state => state.settings.deviceFormFactor);
+    const formFactorLabel = formFactor === "handheld" ? "Handheld" : formFactor === "not-handheld" ? "Not handheld" : "Unknown";
     const isUpdated = installedVersionNum === latestVersionNum && Boolean(latestVersionNum);
     SP_REACT.useEffect(() => {
         const fn = async () => {
@@ -21277,6 +21280,8 @@ const OtaUpdates = () => {
                 window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_LATEST_VERSION', 'Latest Version'), bottomSeparator: "none" }, latestVersionNum))),
             Boolean(scalingDriver) && (window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_SCALING_DRIVER', 'Scaling Driver'), bottomSeparator: "none" }, scalingDriver))),
+            window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(DeckyField, { label: "Device Type", bottomSeparator: "none" }, formFactorLabel)),
             Boolean(deviceName) && (window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_DEVICE_NAME', 'Device Name'), bottomSeparator: "none" }, deviceName))),
             window.SP_REACT.createElement(DeckyRow, null,

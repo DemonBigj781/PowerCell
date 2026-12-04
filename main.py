@@ -88,6 +88,7 @@ class Plugin:
       except Exception as e:
         decky_plugin.logger.error(f"main#get_settings failed to get info {e}")
 
+      settings['deviceFormFactor'] = hardware_locks.detect_form_factor()
       settings['systemLanguage'] = i18n.get_steam_lang()
       settings['pluginVersionNum'] = f'{decky_plugin.DECKY_PLUGIN_VERSION}'
       return settings
