@@ -245,6 +245,12 @@ class Plugin:
 
   async def reset_settings(self):
     try:
+      task = getattr(self, 'fan_observation_task', None)
+      if task is not None:
+        task.cancel()
+      if await asyncio.to_thread(fan_calibration.active, fan_calibration.UNIT):
+        await asyncio.to_thread(fan_calibration.ctl, 'stop', fan_calibration.UNIT)
+      await asyncio.to_thread(fan_calibration.forget_calibration)
       with plugin_timeout.time_limit(15):
         return plugin_update.reset_settings()
     except Exception as e:
@@ -331,7 +337,15 @@ class Plugin:
     decky_plugin.logger.info("PowerCell Starting")
     migrations.migrate_hardware_locks()
     powertools_backend.start_backend()
-    self.fan_observation_task = asyncio.create_task(fan_calibration.observe_at_startup())
+    try:
+      prior = get_saved_settings().get('fanCalibrationLifecycle')
+      lifecycle, allowed = fan_calibration.prepare_startup(prior)
+      if lifecycle != prior:
+        persist_setting('fanCalibrationLifecycle', lifecycle)
+      if allowed and not fan_calibration.matching_record():
+        self.fan_observation_task = asyncio.create_task(fan_calibration.observe_at_startup())
+    except (KeyError, OSError, ValueError) as e:
+      decky_plugin.logger.warning(f"Fan calibration lifecycle unavailable: {e}")
     if charge_limit.supports_charge_limit():
       charge_limit.initialize_charge_limit()
 

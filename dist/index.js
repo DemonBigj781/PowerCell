@@ -20574,7 +20574,7 @@ var template = {
 	SYSTEM_INFO_SCALING_DRIVER: "Scaling Driver",
 	SYSTEM_INFO_DEVICE_NAME: "Device Name",
 	SYSTEM_INFO_RESET_SETTINGS: "Reset Plugin Settings",
-	SYSTEM_INFO_RESET_WARNING: "WARNING! This permanently deletes your current settings. This will also restart the Steam client, no Steam data will be affected.",
+	SYSTEM_INFO_RESET_WARNING: "WARNING! This permanently deletes your current settings. This will also restart the Steam client, no Steam data will be affected. Fan calibration will run again only after you reboot the device.",
 	SYSTEM_INFO_RESETTING: "Resetting...",
 	SYSTEM_INFO_DELETE_SETTINGS: "Delete settings",
 	SYSTEM_INFO_INFO: "Info",
@@ -21263,7 +21263,7 @@ const OtaUpdates = () => {
             Boolean(deviceName) && (window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_DEVICE_NAME', 'Device Name'), bottomSeparator: "none" }, deviceName))),
             window.SP_REACT.createElement(DeckyRow, null,
-                window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_RESET_SETTINGS', 'Reset Plugin Settings'), bottomSeparator: "none" }, t('SYSTEM_INFO_RESET_WARNING', 'WARNING! This permanently deletes your current settings. This will also restart the Steam client, no Steam data will be affected.'))),
+                window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_RESET_SETTINGS', 'Reset Plugin Settings'), bottomSeparator: "none" }, t('SYSTEM_INFO_RESET_WARNING', 'WARNING! This permanently deletes your current settings. This will also restart the Steam client, no Steam data will be affected. Fan calibration will run again only after you reboot the device.'))),
             window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyButton, { onClick: async () => {
                         setResetSettingsInProgress(true);

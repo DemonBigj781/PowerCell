@@ -2,6 +2,9 @@
 import asyncio
 import glob
 import json
+import os
+import re
+import uuid
 from pathlib import Path
 import signal
 import statistics
@@ -11,8 +14,7 @@ import time
 STOCK = 'jupiter-fan-control.service'
 UNIT = 'powercell-fan-calibration.service'
 STATE = Path('/run/powercell-fan-calibration/state.json')
-CURVE_STATE = STATE.with_name('last-calibration.json')
-OBSERVED_STATE = STATE.with_name('startup-attempted')
+GENERATION = os.environ.get('POWERCELL_FAN_GENERATION')
 SYSTEMCTL = '/usr/bin/systemctl'
 APU_MATCH_TOLERANCE_W = .5
 MIN_STEP_SAMPLES = 4
@@ -217,16 +219,64 @@ def write_state(path, info):
 def write_status(**info):
     write_state(STATE, info)
 
-def status():
+def read_state(path):
     try:
-        if active(UNIT):
-            return {'status': 'running'}
-        current = json.loads(STATE.read_text())
-        if current.get('status') == 'running':
-            return {'status': 'error', 'message': 'Calibration ended before producing a result.'}
-        return current
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return {'status': 'idle'}
+        value = json.loads(path.read_text())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def current_boot():
+    return text('/proc/sys/kernel/random/boot_id')
+
+
+def boot_marker():
+    return Path(os.environ['DECKY_PLUGIN_RUNTIME_DIR']) / 'fan-last-boot.json'
+
+
+def curve_path():
+    return Path(os.environ['DECKY_PLUGIN_SETTINGS_DIR']) / 'fan-calibration.json'
+
+
+def lifecycle(prior, previous_boot, boot):
+    if (isinstance(prior, dict) and isinstance(prior.get('token'), str)
+            and re.fullmatch('[0-9a-f]{32}', prior['token'])
+            and isinstance(prior.get('armedBoot'), str)):
+        return prior
+    return {'token': uuid.uuid4().hex, 'armedBoot': previous_boot or boot}
+
+
+def prepare_startup(prior):
+    global GENERATION
+    boot = current_boot()
+    marker = boot_marker()
+    state = lifecycle(prior, read_state(marker).get('bootId'), boot)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    write_state(marker, {'bootId': boot})
+    GENERATION = state['token']
+    return state, state['armedBoot'] != boot
+
+
+def forget_calibration():
+    global GENERATION
+    GENERATION = None
+    marker = boot_marker()
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    write_state(marker, {'bootId': current_boot()})
+    curve_path().unlink(missing_ok=True)
+    STATE.unlink(missing_ok=True)
+
+
+def matching_record():
+    if not GENERATION:
+        return {}
+    data = read_state(curve_path())
+    return data if data.get('generation') == GENERATION else {}
+
+
+def status():
+    return matching_record() or {'status': 'idle'}
 
 
 def validate_manual_reference(value):
@@ -240,16 +290,15 @@ def validate_manual_reference(value):
     return {'rpm': rpm, 'watts': watts}
 
 def saved_curve():
-    for path in (CURVE_STATE, STATE):
-        try:
-            data = json.loads(path.read_text())
-            if data.get('status') != 'complete':
-                continue
-            lo, hi, extra = (data[k] for k in ('baselineRpm', 'higherRpm', 'extraWatts'))
-            if 0 <= lo < hi and hi-lo >= 650 and .1 <= extra <= 4:
-                return data
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
+    data = matching_record()
+    if data.get('status') != 'complete':
+        return None
+    try:
+        lo, hi, extra = (data[k] for k in ('baselineRpm', 'higherRpm', 'extraWatts'))
+        if 0 <= lo < hi and hi-lo >= 650 and .1 <= extra <= 4:
+            return data
+    except (KeyError, TypeError, ValueError):
+        pass
     return None
 
 def calibrated_range():
@@ -294,7 +343,7 @@ def start():
     try:
         if active(UNIT):
             return {'status': 'running'}
-        if OBSERVED_STATE.exists():
+        if not GENERATION or matching_record():
             return status()
         sensors()
         if not on_battery() or not active(STOCK):
@@ -303,6 +352,8 @@ def start():
                         '--property=RuntimeMaxSec=45s','--property=TimeoutStopSec=5s',
                         '--property=RuntimeDirectory=powercell-fan-calibration',
                         '--property=RuntimeDirectoryPreserve=yes',
+                        '--setenv=DECKY_PLUGIN_SETTINGS_DIR=' + os.environ['DECKY_PLUGIN_SETTINGS_DIR'],
+                        '--setenv=POWERCELL_FAN_GENERATION=' + GENERATION,
                         '/usr/bin/python3','-I','-B',str(Path(__file__).resolve())],
                        check=True,timeout=5,capture_output=True)
         return {'status': 'running'}
@@ -322,16 +373,13 @@ def main():
     def interrupted(*_):
         raise CalibrationError('Fan observation was interrupted.')
     signal.signal(signal.SIGTERM, interrupted)
-    previous = saved_curve()
-    if previous and not CURVE_STATE.exists():
-        write_state(CURVE_STATE, previous)
-    write_status(status='running')
+    if not GENERATION or matching_record():
+        return
     try:
         dev = sensors()
         if not active(STOCK) or not on_battery():
-            write_status(status='idle', message='Automatic fan control and battery discharge are needed to observe fan watts.')
             return
-        OBSERVED_STATE.touch()
+        write_state(curve_path(), {'status': 'running', 'generation': GENERATION})
         last_ticks, last_time = None, None
         def sample_phase():
             nonlocal last_ticks, last_time
@@ -352,13 +400,12 @@ def main():
             except CalibrationError as e:
                 last_error = e
                 continue
-            complete = {'status': 'complete', **result}
-            write_state(CURVE_STATE, complete)
-            write_status(**complete)
+            write_state(curve_path(), {'status': 'complete', 'generation': GENERATION, **result})
             return
         raise last_error
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
-        write_status(status='error', message=str(e) if isinstance(e, CalibrationError) else 'Fan observation stopped; no estimate saved.')
+        write_state(curve_path(), {'status': 'error', 'generation': GENERATION, 'message':
+                    str(e) if isinstance(e, CalibrationError) else 'Fan observation stopped; no estimate saved.'})
 
 if __name__ == '__main__':
     main()
