@@ -333,11 +333,10 @@ class Plugin:
       if saved.get('fanPowerReference') is not None:
         persist_setting('fanPowerReference', None)
       prior = saved.get('fanCalibrationLifecycle')
-      lifecycle, allowed = fan_calibration.prepare_startup(prior)
+      lifecycle, _ = fan_calibration.prepare_startup(prior)
       if lifecycle != prior:
         persist_setting('fanCalibrationLifecycle', lifecycle)
-      if allowed and not fan_calibration.matching_record():
-        self.fan_observation_task = asyncio.create_task(fan_calibration.observe_at_startup())
+      self.fan_observation_task = asyncio.create_task(fan_calibration.observe_at_startup())
     except (KeyError, OSError, ValueError) as e:
       decky_plugin.logger.warning(f"Fan calibration lifecycle unavailable: {e}")
     if charge_limit.supports_charge_limit():

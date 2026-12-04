@@ -285,13 +285,11 @@ def prepare_startup(prior):
     marker = boot_marker()
     state = lifecycle(prior, read_state(marker).get('bootId'), boot)
     previous = read_state(curve_path())
-    if (not state.get('brightnessAbortRetryArmed')
-            and previous.get('generation') == state['token']
-            and previous.get('status') == 'error'
-            and previous.get('message') == 'Screen brightness changed during the ramp.'):
-        # Re-arm the old brightness-aborted run once, without touching profiles
-        # or starting a new observation during plugin reload.
-        state = {'token': uuid.uuid4().hex, 'armedBoot': boot, 'brightnessAbortRetryArmed': True}
+    if (state.get('brightnessAbortRetryArmed') and previous.get('status') == 'error'
+            and previous.get('message') == 'Screen brightness changed during the ramp.'
+            and previous.get('generation') != state['token']):
+        # Older builds armed a new token for this same failed attempt.
+        write_state(curve_path(), {**previous, 'generation': state['token']})
     marker.parent.mkdir(parents=True, exist_ok=True)
     write_state(marker, {'bootId': boot})
     GENERATION = state['token']
@@ -307,6 +305,7 @@ def forget_calibration():
     marker.parent.mkdir(parents=True, exist_ok=True)
     write_state(marker, {'bootId': current_boot()})
     curve_path().unlink(missing_ok=True)
+    retry_marker().unlink(missing_ok=True)
     STATE.unlink(missing_ok=True)
 
 
@@ -317,9 +316,42 @@ def matching_record():
     return data if data.get('generation') == GENERATION else {}
 
 
+def retry_marker():
+    return boot_marker().with_name('fan-retry-on-unplug.json')
+
+
+def needs_retry(record):
+    return (record.get('status') == 'error'
+            or (record.get('status') == 'complete' and not record.get('screenPower')
+                and bool(record.get('screenPowerMessage'))))
+
+
+def retry_transition(record, armed, source):
+    if not needs_retry(record):
+        return False, False
+    if source == 'ac':
+        return True, False
+    if source == 'battery' and armed:
+        return False, True
+    return armed, False
+
+
+def power_source():
+    try:
+        if number('/sys/class/power_supply/ACAD/online') == 1:
+            return 'ac'
+        if on_battery():
+            return 'battery'
+    except (OSError, ValueError):
+        pass
+    return 'unknown'
+
+
 def status():
     record = matching_record()
     if record:
+        if needs_retry(record):
+            return {**record, 'retryOnUnplug': True}
         return record
     if ARMED_FOR_REBOOT:
         return {'status': 'waiting', 'message': 'Reboot the device to arm the one-time observation.'}
@@ -593,15 +625,16 @@ def screen_power_check(dev, read, sleep=time.sleep, monotonic=time.monotonic):
         restore_screen_test()
 
 
-def start():
+def start(retry=False):
     try:
         if active(UNIT):
             return {'status': 'running'}
-        if not GENERATION or matching_record():
+        previous = matching_record()
+        if not GENERATION or (not needs_retry(previous) if retry else bool(previous)):
             return status()
-        sensors()
         if not on_battery() or not active(STOCK):
             return {'status': 'waiting'}
+        sensors()
         subprocess.run(['/usr/bin/systemd-run','--quiet','--collect','--unit='+UNIT,
                         f'--property=RuntimeMaxSec={OBSERVATION_RUNTIME_SECONDS}s','--property=TimeoutStopSec=5s',
                         '--property=RuntimeDirectory=powercell-fan-calibration',
@@ -609,6 +642,7 @@ def start():
                         '--property=ExecStopPost=/usr/bin/python3 -I -B ' + json.dumps(str(Path(__file__).resolve())) + ' --restore-screen-test',
                         '--setenv=DECKY_PLUGIN_SETTINGS_DIR=' + os.environ['DECKY_PLUGIN_SETTINGS_DIR'],
                         '--setenv=POWERCELL_FAN_GENERATION=' + GENERATION,
+                        f'--setenv=POWERCELL_FAN_RETRY={int(retry)}',
                         '/usr/bin/python3','-I','-B',str(Path(__file__).resolve())],
                        check=True,timeout=5,capture_output=True)
         return {'status': 'running'}
@@ -616,27 +650,58 @@ def start():
         return {'status': 'error', 'message': str(e) if isinstance(e,CalibrationError) else 'Fan observation could not start.'}
 
 async def observe_at_startup():
-    # Before the panel is opened, start one observation per boot once the
-    # stock controller and battery readings are available. Never delay login.
-    while GENERATION and not ARMED_FOR_REBOOT:
-        result = await asyncio.to_thread(start)
-        if result['status'] != 'waiting':
+    first_attempted = False
+    battery_polls = 0
+    while GENERATION:
+        previous = matching_record()
+        if previous.get('status') == 'complete' and not needs_retry(previous):
             return
-        await asyncio.sleep(15)
+        try:
+            source = power_source()
+            battery_polls = battery_polls + 1 if source == 'battery' else 0
+            stable_source = 'unknown' if source == 'battery' and battery_polls < 2 else source
+            marker = retry_marker()
+            armed = read_state(marker).get('generation') == GENERATION
+            next_armed, retry = retry_transition(previous, armed, stable_source)
+            if next_armed != armed:
+                if next_armed:
+                    write_state(marker, {'generation': GENERATION})
+                else:
+                    # Consume this edge before starting; never loop on battery.
+                    marker.unlink(missing_ok=True)
+            if retry:
+                await asyncio.to_thread(start, True)
+            elif (not first_attempted and not previous and not ARMED_FOR_REBOOT
+                  and stable_source == 'battery'):
+                result = await asyncio.to_thread(start)
+                first_attempted = result['status'] != 'waiting'
+                if result['status'] == 'error' and GENERATION and not matching_record():
+                    write_state(curve_path(), {**result, 'generation': GENERATION})
+        except (OSError, ValueError):
+            pass
+        await asyncio.sleep(2)
+
 
 def main():
     def interrupted(*_):
         raise CalibrationError('Fan observation was interrupted.')
     signal.signal(signal.SIGTERM, interrupted)
-    if not GENERATION or matching_record():
+    previous = matching_record()
+    retry = os.environ.get('POWERCELL_FAN_RETRY') == '1'
+    if not GENERATION or (not needs_retry(previous) if retry else bool(previous)):
         return
+    previous_fan = ({k: v for k, v in previous.items() if k not in
+                    ('status', 'generation', 'message', 'screenPower', 'screenPowerMessage')}
+                    if previous.get('status') == 'complete' else None)
+    previous_screen = previous.get('screenPower')
     try:
         dev = sensors()
         if not active(STOCK) or not on_battery():
             return
         run_state = {'status': 'running', 'generation': GENERATION,
                      'bootId': current_boot(), 'startedMonotonic': time.monotonic()}
-        write_state(curve_path(), {**run_state, 'phase': 'fan'})
+        if previous_fan is None:
+            write_state(curve_path(), {**run_state, 'phase': 'fan'})
         last_ticks, last_time = None, None
         def sample_phase():
             nonlocal last_ticks, last_time
@@ -645,32 +710,35 @@ def main():
             activity = storage_load(last_ticks, ticks, now-last_time) if last_time is not None else None
             last_ticks, last_time = ticks, now
             return (*sample, activity)
-        last_error, passive = None, None
-        points = []
-        for _ in range(2):
-            points.extend(observe(sample_phase))
-            try:
-                passive = estimate(points)
-                break
-            except CalibrationError as e:
-                last_error = e
+        last_error, passive = None, previous_fan
         screen_result = None
         screen_error = None
-        try:
-            if passive is None:
-                screen_result = estimate(observe_at_brightness(sample_phase))
-        except (CalibrationError, OSError, ValueError) as e:
-            if BRIGHTNESS_STATE.exists():
-                raise  # The stop hook retries, and we must not report success.
-            screen_error = str(e)
-        screen_delta, reverse_error = None, None
-        try:
-            write_state(curve_path(), {**run_state, 'phase': 'backlight'})
-            screen_delta = screen_power_check(dev, sample_phase)
-        except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
-            if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
-                raise  # Let the independent systemd stop hook retry restoration.
-            reverse_error = str(e)
+        if passive is None:
+            points = []
+            for _ in range(2):
+                points.extend(observe(sample_phase))
+                try:
+                    passive = estimate(points)
+                    break
+                except CalibrationError as e:
+                    last_error = e
+            try:
+                if passive is None:
+                    screen_result = estimate(observe_at_brightness(sample_phase))
+            except (CalibrationError, OSError, ValueError) as e:
+                if BRIGHTNESS_STATE.exists():
+                    raise  # The stop hook retries; do not report success.
+                screen_error = str(e)
+        screen_delta, reverse_error = previous_screen, None
+        if screen_delta is None:
+            try:
+                write_state(curve_path(), {**run_state, 'phase': 'backlight'})
+                screen_delta = screen_power_check(dev, sample_phase)
+            except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
+                if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
+                    raise  # Let the independent systemd stop hook retry restoration.
+                reverse_error = str(e)
+
         result = passive or screen_result
         if result is None:
             write_state(curve_path(), {'status': 'error', 'generation': GENERATION,
@@ -680,8 +748,13 @@ def main():
         write_state(curve_path(), {'status': 'complete', 'generation': GENERATION, **result,
                     'screenPower': screen_delta, 'screenPowerMessage': reverse_error})
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
-        write_state(curve_path(), {'status': 'error', 'generation': GENERATION, 'message':
-                    str(e) if isinstance(e, CalibrationError) else 'Fan observation stopped; no estimate saved.'})
+        message = str(e) if isinstance(e, CalibrationError) else 'Calibration stopped; no new estimate saved.'
+        if previous_fan:
+            write_state(curve_path(), {'status': 'complete', 'generation': GENERATION, **previous_fan,
+                        'screenPower': previous_screen, 'screenPowerMessage': message})
+        else:
+            write_state(curve_path(), {'status': 'error', 'generation': GENERATION,
+                        'message': message, 'screenPower': previous_screen})
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--restore-screen-test']:

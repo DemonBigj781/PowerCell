@@ -21214,12 +21214,13 @@ const FanObservationStatus = () => {
     const summary = status?.status === "complete" ? "Saved"
         : status?.status === "running" ? (status.phase === "backlight" ? "Calibrating backlight power…" : "Calibrating fan power…")
         : status?.message || "No estimate available";
+    const retry = status?.retryOnUnplug ? " · Retries on next unplug" : "";
     const watts = status?.screenPower?.screenDeltaWatts;
     const message = Number.isFinite(watts)
         ? `${summary} · Backlight change${status.screenPower.backlightPercentRange?.join(',') === '50,100' ? ' (50% to 100%)' : ''}: ${watts.toFixed(2)} W (est.) at ${status.screenPower.fanRpm} RPM`
         : summary;
     return window.SP_REACT.createElement(DeckyRow, null,
-        window.SP_REACT.createElement(DeckyField, { label: "Fan Calibration", bottomSeparator: "none" }, message));
+        window.SP_REACT.createElement(DeckyField, { label: "Fan Calibration", bottomSeparator: "none" }, message + retry));
 };
 const OtaUpdates = () => {
     const [latestVersionNum, setLatestVersionNum] = SP_REACT.useState("");

@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -75,23 +76,52 @@ class BacklightCalibrationTest(unittest.TestCase):
         cal.restore_brightness()
         self.assertEqual(cal.number(self.dev / 'brightness'), 87)
 
-    def test_old_brightness_failure_rearms_once_for_next_boot(self):
+    def test_old_brightness_failure_migration_is_eligible_on_next_unplug(self):
         result_path = self.root / 'calibration.json'
-        prior = {'token': 'a' * 32, 'armedBoot': 'old'}
-        cal.write_state(result_path, {'status': 'error', 'generation': prior['token'],
+        prior = {'token': 'a' * 32, 'armedBoot': 'current', 'brightnessAbortRetryArmed': True}
+        cal.write_state(result_path, {'status': 'error', 'generation': 'b' * 32,
                          'message': 'Screen brightness changed during the ramp.'})
         with patch.object(cal, 'curve_path', return_value=result_path), \
              patch.object(cal, 'boot_marker', return_value=self.root / 'last-boot.json'), \
-             patch.object(cal, 'current_boot', return_value='current') as boot, \
+             patch.object(cal, 'current_boot', return_value='current'), \
              patch.object(cal, 'GENERATION', None), patch.object(cal, 'ARMED_FOR_REBOOT', False):
             state, allowed = cal.prepare_startup(prior)
             self.assertFalse(allowed)
-            self.assertNotEqual(prior['token'], state['token'])
-            self.assertEqual(cal.matching_record(), {})
-            boot.return_value = 'next'
-            cal.write_state(result_path, {'status': 'error', 'generation': state['token'],
-                             'message': 'Screen brightness changed during the ramp.'})
-            self.assertEqual(cal.prepare_startup(state), (state, True))
+            self.assertEqual(prior, state)
+            self.assertTrue(cal.needs_retry(cal.matching_record()))
+
+    def test_failed_run_retries_once_per_unplug_without_reboot(self):
+        sources = iter(['battery', 'battery', 'ac', 'unknown', 'battery', 'battery',
+                        'battery', 'ac', 'battery', 'battery', 'battery'])
+        attempts = []
+
+        def power_source():
+            source = next(sources, None)
+            if source is None:
+                cal.GENERATION = None
+                return 'unknown'
+            return source
+
+        async def no_wait(_):
+            pass
+
+        with patch.object(cal, 'GENERATION', 'a' * 32), patch.object(cal, 'ARMED_FOR_REBOOT', True), \
+             patch.object(cal, 'matching_record', return_value={'status': 'error'}), \
+             patch.object(cal, 'retry_marker', return_value=self.root / 'retry.json'), \
+             patch.object(cal, 'power_source', side_effect=power_source), \
+             patch.object(cal, 'start', side_effect=lambda retry=False: attempts.append(retry)), \
+             patch.object(cal.asyncio, 'sleep', side_effect=no_wait):
+            asyncio.run(cal.observe_at_startup())
+        self.assertEqual(attempts, [True, True])
+        self.assertFalse((self.root / 'retry.json').exists())
+
+    def test_completed_results_do_not_retry_and_partial_results_do(self):
+        self.assertEqual(cal.retry_transition({'status': 'complete', 'screenPower': {'screenDeltaWatts': .5}},
+                                              True, 'battery'), (False, False))
+        partial = {'status': 'complete', 'screenPowerMessage': 'Fan is too warm.'}
+        self.assertEqual(cal.retry_transition(partial, False, 'ac'), (True, False))
+        self.assertEqual(cal.retry_transition(partial, True, 'battery'), (False, True))
+        self.assertEqual(cal.retry_transition({'status': 'running'}, True, 'battery'), (False, False))
 
     def test_visible_phase_requires_a_live_current_boot_observation(self):
         running = {'status': 'running', 'bootId': 'test-boot', 'startedMonotonic': 30}
