@@ -162,7 +162,6 @@ var AdvancedOptionsEnum;
     AdvancedOptionsEnum["ENABLE_AUTOMATIC_CPU_MANAGEMENT"] = "enableAutomaticEppManagement";
     AdvancedOptionsEnum["MAX_TDP_ON_RESUME"] = "maxTdpOnResume";
     AdvancedOptionsEnum["MAX_TDP_ON_GAME_PROFILE_CHANGE"] = "maxTdpOnGameProfileChange";
-    AdvancedOptionsEnum["MAX_TDP_ON_AC_POWER"] = "maxTdpOnAcPower";
     AdvancedOptionsEnum["FORCE_DISABLE_TDP_ON_RESUME"] = "forceDisableTdpOnResume";
     AdvancedOptionsEnum["FORCE_DISABLE_SUSPEND_ACTIONS"] = "forceDisableSuspendActions";
     AdvancedOptionsEnum["USE_PLATFORM_PROFILE"] = "platformProfile";
@@ -19466,12 +19465,6 @@ const currentGameInfoListener = () => {
             previousIsAcPower = isAcPower;
             // new currentGameId, dispatch to the store
             store.dispatch(setCurrentGameInfo(results));
-            if (settings.enableTdpProfiles &&
-                advanced[AdvancedOptionsEnum.MAX_TDP_ON_AC_POWER] &&
-                isAcPower) {
-                // set max TDP on AC TDP Profile
-                store.dispatch(setReduxTdp(settings.maxTdp));
-            }
         }
     }, 2000);
     return () => {
@@ -20511,8 +20504,6 @@ var ja = {
 	ADVANCED_ENABLE_AUTO_CPU_MANAGEMENT_DESC: "CPUブースト、EPP、SMT、ガバナーの自動管理を有効化",
 	ADVANCED_ENABLE_AC_POWER_PROFILES: "ゲーム別AC電源TDPプロファイルを有効化",
 	ADVANCED_ENABLE_AC_POWER_PROFILES_DESC: "AC電源接続時に個別のゲーム別TDPプロファイルを使用。ゲーム別プロファイルが有効化されている必要があります",
-	MAX_TDP_ON_AC_POWER: "ゲームごとのAC電源TDPプロファイルを有効にする",
-	MAX_TDP_ON_AC_POWER_DESC: "AC電源接続時に、ゲームごとに個別のTDPプロファイルを使用します。ゲームごとのプロファイルが有効になっている必要があります。",
 	ADVANCED_ENABLE_CHARGE_LIMIT: "バッテリー充電制限を有効化",
 	ADVANCED_SET_CHARGE_LIMIT: "バッテリー充電制限を設定",
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "最大バッテリー制限を設定",
@@ -20608,8 +20599,6 @@ var ko = {
 	ADVANCED_ENABLE_AUTO_CPU_MANAGEMENT_DESC: "CPU 부스트, EPP, SMT 및 거버너 자동 관리 활성화",
 	ADVANCED_ENABLE_AC_POWER_PROFILES: "게임별 AC 전원 TDP 프로필 활성화",
 	ADVANCED_ENABLE_AC_POWER_PROFILES_DESC: "AC 전원에 연결되어 있을 때 별도의 게임별 TDP 프로필 사용. 게임별 프로필이 활성화되어 있어야 합니다",
-	MAX_TDP_ON_AC_POWER: "게임별 AC 전원 TDP 프로필 활성화",
-	MAX_TDP_ON_AC_POWER_DESC: "AC 전원에 연결되었을 때 게임별로 별도의 TDP 프로필을 사용합니다. 게임별 프로필 기능이 활성화되어 있어야 합니다.",
 	ADVANCED_ENABLE_CHARGE_LIMIT: "배터리 충전 제한 활성화",
 	ADVANCED_SET_CHARGE_LIMIT: "배터리 충전 제한 설정",
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "최대 배터리 제한 설정",
@@ -20733,8 +20722,6 @@ var template = {
 	ADVANCED_ENABLE_AUTO_CPU_MANAGEMENT_DESC: "Enable automatic management of CPU boost, EPP, SMT, and governor",
 	ADVANCED_ENABLE_AC_POWER_PROFILES: "Enable per-game AC Power TDP Profiles",
 	ADVANCED_ENABLE_AC_POWER_PROFILES_DESC: "Use separate per-game TDP profiles when connected to AC power. Requires per-game profiles to be enabled",
-	MAX_TDP_ON_AC_POWER: "Always use Max TDP on AC power",
-	MAX_TDP_ON_AC_POWER_DESC: "When plugged into AC power, always use max TDP. Per-game profiles must be enabled",
 	ADVANCED_ENABLE_CHARGE_LIMIT: "Enable Battery Charge Limit",
 	ADVANCED_SET_CHARGE_LIMIT: "Set Battery Charge Limit",
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "Set maximum battery limit",
@@ -20830,8 +20817,6 @@ var zh = {
 	ADVANCED_ENABLE_AUTO_CPU_MANAGEMENT_DESC: "自动管理 CPU Boost、EPP、SMT 与调频策略",
 	ADVANCED_ENABLE_AC_POWER_PROFILES: "启用单游戏 AC 供电 TDP 档案",
 	ADVANCED_ENABLE_AC_POWER_PROFILES_DESC: "接入 AC 电源时使用独立的单游戏 TDP 档案。需先启用单游戏档案",
-	MAX_TDP_ON_AC_POWER: "接入 AC 电源时始终使用最高 TDP",
-	MAX_TDP_ON_AC_POWER_DESC: "接入 AC 电源时始终使用最高 TDP。需启用单游戏档案",
 	ADVANCED_ENABLE_CHARGE_LIMIT: "启用电池充电上限",
 	ADVANCED_SET_CHARGE_LIMIT: "设置电池充电上限",
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "设置电池最大充电上限",
