@@ -173,13 +173,18 @@ def _nvme_reported_state():
 def _battery_net_watts():
   base = '/sys/class/power_supply/BAT1/'
   status = _read_text(base + 'status')
-  mv = _read_int(base + 'voltage_now')
-  ma = _read_int(base + 'current_now')
-  if status not in ('Charging', 'Discharging') or mv is None or ma is None:
+  microvolts = _read_int(base + 'voltage_now')
+  microamps = _read_int(base + 'current_now')
+  if microvolts is None or microvolts <= 0 or microamps is None:
     return None
   if status != _read_text(base + 'status'):
     return None
-  return abs(mv * ma) / 1e12 * (1 if status == 'Charging' else -1)
+  if status in ('Full', 'Not charging') and microamps == 0:
+    return 0.0
+  if status not in ('Charging', 'Discharging'):
+    return None
+  watts = abs(microvolts * microamps) / 1e12
+  return watts if status == 'Charging' or watts == 0 else -watts
 
 def _pd_contract_watts():
   if _read_int('/sys/class/power_supply/ACAD/online') != 1:
