@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.pem
+*.key
+*.zip
+*.sig
+*.bak*
+settings.json

@@ -1,0 +1,206 @@
+"""Jupiter-only relative fan power calibration; no persistent fan override."""
+import glob
+import json
+import os
+from pathlib import Path
+import signal
+import statistics
+import subprocess
+import time
+
+STOCK = 'jupiter-fan-control.service'
+UNIT = 'powercell-fan-calibration.service'
+STATE = Path('/run/powercell-fan-calibration/state.json')
+SYSTEMCTL = '/usr/bin/systemctl'
+
+class CalibrationError(Exception):
+    pass
+
+def ctl(*args, timeout=5, check=True):
+    return subprocess.run([SYSTEMCTL, *args], timeout=timeout, check=check,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+def active(unit):
+    return ctl('is-active', '--quiet', unit, check=False, timeout=2).returncode == 0
+
+def text(p):
+    return Path(p).read_text().strip()
+
+def number(p):
+    return int(text(p))
+
+def sensors():
+    if text('/sys/class/dmi/id/board_name') != 'Jupiter':
+        raise CalibrationError('Calibration is only enabled on the LCD Steam Deck.')
+    devices = {}
+    for path in glob.glob('/sys/class/hwmon/hwmon*'):
+        d = Path(path)
+        devices[text(d / 'name')] = d
+    try:
+        fan, gpu, cpu = (devices[n] for n in ('steamdeck_hwmon','amdgpu','k10temp'))
+        if text(fan/'fan1_label') != 'System Fan' or text(gpu/'power1_label') != 'slowPPT':
+            raise ValueError()
+        return fan, gpu, cpu
+    except (KeyError, ValueError, OSError) as e:
+        raise CalibrationError('Required fan and APU sensors are unavailable.') from e
+
+def check_calibration_load(temps, apu_w, battery_w):
+    if max(temps) >= 66000:
+        raise CalibrationError(f"Temperature reached CPU {temps[0]/1000:.1f} °C / GPU {temps[1]/1000:.1f} °C (limit 66 °C).")
+    if not 0 < apu_w <= 7:
+        raise CalibrationError(f"APU draw read {apu_w:.1f} W; calibration requires steady draw at or below 7 W.")
+    if not 0 < battery_w < 30:
+        raise CalibrationError(f"Battery discharge read {battery_w:.1f} W; calibration requires a valid reading below 30 W.")
+
+def read_sample(dev):
+    fan, gpu, cpu = dev
+    b=Path('/sys/class/power_supply/BAT1')
+    if number('/sys/class/power_supply/ACAD/online') or text(b/'status') != 'Discharging':
+        raise CalibrationError('Unplug USB-C power and leave the Deck idle.')
+    if number(b/'capacity') < 25:
+        raise CalibrationError('Battery must be at least 25%.')
+    if number(fan/'fan1_fault'):
+        raise CalibrationError('Fan fault detected.')
+    temps=[number(cpu/'temp1_input'),number(gpu/'temp1_input')]
+    w=number(gpu/'power1_average')/1e6
+    voltage=number(b/'voltage_now'); current=abs(number(b/'current_now'))
+    if text(b/'status')!='Discharging' or number('/sys/class/power_supply/ACAD/online'):
+        raise CalibrationError('Power source changed during the test.')
+    check_calibration_load(temps, w, voltage*current/1e12)
+    levels=tuple((p.name,text(p/'actual_brightness')) for p in sorted(Path('/sys/class/backlight').glob('*')))
+    return (number(fan/'fan1_input'),voltage*current/1e12-w,w,levels)
+
+def med(xs, i):
+    return statistics.median(x[i] for x in xs)
+
+def estimate(a, b, c):
+    slow=(med(a,0)+med(c,0))/2; fast=med(b,0)
+    if fast-slow<650 or abs(med(a,0)-med(c,0))>350:
+        raise CalibrationError('Fan speeds did not settle at distinct levels.')
+    all_samples=a+b+c
+    if any(s[3]!=all_samples[0][3] for s in all_samples) or max(s[2] for s in all_samples)-min(s[2] for s in all_samples)>1.1:
+        raise CalibrationError('Screen brightness or APU load changed too much.')
+    if any(max(s[1] for s in g)-min(s[1] for s in g)>.45 for g in (a,b,c)) or abs(med(a,1)-med(c,1))>.30:
+        raise CalibrationError('Battery draw fluctuated too much. No calibration saved.')
+    delta=med(b,1)-(med(a,1)+med(c,1))/2
+    if not .10 <= delta <= 4:
+        raise CalibrationError('Fan power difference was not above the noise. No calibration saved.')
+    return {'baselineRpm':round(slow), 'higherRpm':round(fast), 'extraWatts':round(delta,2)}
+
+def sweep(read, target, take, restore, sleep=time.sleep):
+    def window():
+        arr=[]
+        for _ in range(5):
+            arr.append(read())
+            sleep(1)
+        return arr
+    first=window()
+    old=med(first,0)
+    if not 0 <= old <= 3250:
+        raise CalibrationError('Stock fan speed is too high for a quiet baseline.')
+    raise_to=int(max(2400,old+1100))
+    try:
+        take()
+        read()
+        target(raise_to)
+        for _ in range(7):
+            if abs(read()[0]-raise_to)<=300:
+                break
+            sleep(1)
+        else:
+            raise CalibrationError('Fan did not reach the test speed.')
+        high=window()
+    finally:
+        restore()
+    for _ in range(8):
+        if abs(read()[0]-old)<=350:
+            break
+        sleep(1)
+    else:
+        raise CalibrationError('Normal fan speed did not settle after restoration.')
+    last=window()
+    return estimate(first,high,last)
+
+def write_status(**info):
+    tmp=STATE.with_suffix('.tmp')
+    tmp.write_text(json.dumps(info))
+    tmp.replace(STATE)
+
+def status():
+    try:
+        if active(UNIT):
+            return {'status':'running'}
+        current=json.loads(STATE.read_text())
+        if current.get('status')=='running':
+            return {'status':'error','message':'Calibration ended before producing a result.'}
+        return current
+    except (OSError,ValueError,subprocess.SubprocessError):
+        return {'status':'idle'}
+
+def estimate_extra_at_rpm(rpm):
+    if not isinstance(rpm, (int,float)):
+        return None
+    try:
+        data=json.loads(STATE.read_text())
+        if data.get('status') != 'complete':
+            return None
+        lo, hi, extra=(data[k] for k in ('baselineRpm','higherRpm','extraWatts'))
+        if not 0 <= lo <= rpm <= hi or hi-lo < 650 or not .1 <= extra <= 4:
+            return None
+        return round(extra*(rpm-lo)/(hi-lo), 2)
+    except (OSError,ValueError,KeyError,TypeError):
+        return None
+
+def start():
+    try:
+        if active(UNIT):
+            return {'status':'running'}
+        read_sample(sensors())
+        if not active(STOCK):
+            raise CalibrationError('Automatic Jupiter fan control must be running first.')
+        subprocess.run(['/usr/bin/systemd-run','--quiet','--collect','--unit='+UNIT,
+                        '--property=RuntimeMaxSec=55s','--property=TimeoutStopSec=5s',
+                        '--property=RuntimeDirectory=powercell-fan-calibration',
+                        '--property=RuntimeDirectoryPreserve=yes',
+                        '--property=ExecStopPost=/usr/bin/systemctl --no-block start '+STOCK,
+                        '/usr/bin/python3','-I','-B',str(Path(__file__).resolve())],
+                       check=True,timeout=5,capture_output=True)
+        return {'status':'running'}
+    except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
+        return {'status':'error','message':str(e) if isinstance(e,CalibrationError) else 'Calibration could not start.'}
+
+def main():
+    def interrupted(*_):
+        raise CalibrationError('Calibration was interrupted.')
+    signal.signal(signal.SIGTERM,interrupted)
+    write_status(status='running')
+    try:
+        dev=sensors()
+        read_sample(dev)
+        if not active(STOCK):
+            raise CalibrationError('Stock fan service was not active.')
+        phase = 'baseline'
+        def take():
+            nonlocal phase
+            if not active(STOCK):
+                raise CalibrationError('Stock fan service changed before the sweep.')
+            phase = 'raised-speed test'
+            ctl('stop',STOCK)
+        def restore():
+            nonlocal phase
+            ctl('start',STOCK)
+            if not active(STOCK):
+                raise CalibrationError('Stock fan service did not restart; systemd will retry.')
+            phase = 'baseline after automatic control resumed'
+        def sample_phase():
+            try:
+                return read_sample(dev)
+            except CalibrationError as e:
+                raise CalibrationError(f'{phase.capitalize()}: {e}') from e
+        result=sweep(sample_phase,lambda rpm:(dev[0]/'fan1_target').write_text(str(rpm)),take,restore)
+        write_status(status='complete',**result)
+    except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
+        write_status(status='error',message=str(e) if isinstance(e,CalibrationError) else 'Calibration stopped; no result saved.')
+
+if __name__=='__main__':
+    main()

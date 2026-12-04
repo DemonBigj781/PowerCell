@@ -1,0 +1,241 @@
+import glob
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+
+import cpu_utils
+import decky_plugin
+import fan_calibration
+
+
+GPU_CLOCK_FILES = (
+  '/sys/class/drm/card?/device/hwmon/hwmon*/freq1_input',
+  '/sys/class/drm/card?/device/pp_dpm_sclk',
+)
+POWER_FILES = (
+  '/sys/class/hwmon/hwmon*/power*_average',
+  '/sys/class/hwmon/hwmon*/power*_input',
+)
+GAMESCOPE_STATS_PATHS = (
+  '/run/user/{uid}/gamescope-stats',
+  '/run/user/{uid}/gamescope.w*/stats.pipe',
+)
+
+
+def _read_int(path):
+  try:
+    with open(path, 'r') as file:
+      return int(file.read().strip())
+  except Exception:
+    return None
+
+
+
+def _glob_first(patterns):
+  for pattern in patterns:
+    for path in glob.glob(pattern):
+      if os.path.exists(path):
+        return path
+  return None
+
+
+
+def _parse_pp_dpm_sclk(path):
+  try:
+    with open(path, 'r') as file:
+      for line in file:
+        match = re.search(r'(\d+)Mhz\s*\*', line)
+        if match:
+          return int(match.group(1))
+  except Exception:
+    return None
+  return None
+
+
+
+def get_current_gpu_clock_mhz():
+  freq_path = _glob_first([GPU_CLOCK_FILES[0]])
+  if freq_path:
+    value = _read_int(freq_path)
+    if value:
+      return int(round(value / 1000000)) if value > 100000 else value
+
+  sclk_path = _glob_first([GPU_CLOCK_FILES[1]])
+  if sclk_path:
+    return _parse_pp_dpm_sclk(sclk_path)
+
+  return None
+
+
+
+def get_package_power_watts():
+  for path in POWER_FILES:
+    for candidate in glob.glob(path):
+      value = _read_int(candidate)
+      if value and value > 0:
+        return round(value / 1000000, 2)
+  return None
+
+
+
+def _gamescope_stats_pipe():
+  uid = os.getuid()
+  for template in GAMESCOPE_STATS_PATHS:
+    for path in glob.glob(template.format(uid=uid)):
+      if os.path.exists(path):
+        return path
+  return None
+
+
+
+def get_gamescope_stats():
+  path = _gamescope_stats_pipe()
+  if not path:
+    return {}
+
+  fd = None
+  try:
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    payload = os.read(fd, 4096).decode('utf-8', 'replace')
+  except BlockingIOError:
+    payload = ''
+  except Exception as error:
+    decky_plugin.logger.error(f'{__name__} failed to read gamescope stats: {error}')
+    payload = ''
+  finally:
+    if fd is not None:
+      os.close(fd)
+
+  result = {}
+  for line in payload.splitlines():
+    if '=' not in line:
+      continue
+    key, value = line.split('=', 1)
+    key = key.strip()
+    value = value.strip()
+    if not key:
+      continue
+    result[key] = value
+
+  fps = result.get('fps')
+  if fps is not None:
+    try:
+      fps_value = float(fps)
+      result['fps'] = round(fps_value, 2)
+      if fps_value > 0:
+        result['frameMs'] = round(1000.0 / fps_value, 2)
+    except Exception:
+      result.pop('fps', None)
+
+  return result
+
+
+
+
+# Identify Controller ratings from the installed 2 TB MP600 MINI. Not live watts.
+_NVME_MAX_W = (5.70, 3.00, 1.90, 0.050, 0.005)
+_NVME_CACHE_SECONDS = 5.0
+_nvme_poll_at = float('-inf')
+_nvme_state = None
+
+def _read_text(path):
+  try:
+    return Path(path).read_text().strip()
+  except OSError:
+    return None
+
+def _nvme_reported_state():
+  global _nvme_poll_at, _nvme_state
+  now = time.monotonic()
+  if now - _nvme_poll_at < _NVME_CACHE_SECONDS:
+    return _nvme_state
+  _nvme_poll_at = now
+  _nvme_state = None
+  sectors = _read_int('/sys/block/nvme0n1/size')
+  if (_read_text('/sys/class/nvme/nvme0/model') != 'Corsair MP600 MINI'
+      or sectors is None or not 1900000000000 <= sectors * 512 <= 2100000000000):
+    return None
+  try:
+    response = subprocess.run(
+      ['/usr/bin/nvme', 'get-feature', '/dev/nvme0', '-f', '2', '-s', '0', '-H'],
+      capture_output=True, text=True, check=True, timeout=0.5,
+      env={'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'},
+    )
+    match = re.search(r'Power State\s*\(PS\):\s*([0-9]+)', response.stdout)
+    if match and int(match[1]) < len(_NVME_MAX_W):
+      _nvme_state = int(match[1])
+  except (OSError, subprocess.SubprocessError, UnicodeError):
+    pass
+  return _nvme_state
+
+def _battery_net_watts():
+  base = '/sys/class/power_supply/BAT1/'
+  status = _read_text(base + 'status')
+  mv = _read_int(base + 'voltage_now')
+  ma = _read_int(base + 'current_now')
+  if status not in ('Charging', 'Discharging') or mv is None or ma is None:
+    return None
+  if status != _read_text(base + 'status'):
+    return None
+  return abs(mv * ma) / 1e12 * (1 if status == 'Charging' else -1)
+
+def _pd_contract_watts():
+  if _read_int('/sys/class/power_supply/ACAD/online') != 1:
+    return None
+  for dev in glob.glob('/sys/class/hwmon/hwmon*'):
+    if (_read_text(dev + '/name') == 'steamdeck_hwmon'
+        and _read_text(dev + '/in0_label') == 'PD Contract Voltage'
+        and _read_text(dev + '/curr1_label') == 'PD Contract Current'):
+      mv = _read_int(dev + '/in0_input')
+      ma = _read_int(dev + '/curr1_input')
+      if mv is not None and ma is not None and mv > 0 and ma > 0:
+        return round(mv * ma / 1e6, 2)
+  return None
+
+def _thermal_readings():
+  fields = {}
+  for dev in glob.glob('/sys/class/hwmon/hwmon*'):
+    name = _read_text(dev + '/name')
+    if name == 'steamdeck_hwmon':
+      rpm = _read_int(dev + '/fan1_input')
+      fields['internalFanRpm'] = rpm if rpm is not None and rpm >= 0 else None
+    elif name in ('k10temp', 'amdgpu'):
+      temp = _read_int(dev + '/temp1_input')
+      label = 'cpuTempC' if name == 'k10temp' else 'gpuTempC'
+      fields[label] = round(temp / 1000, 1) if temp is not None else None
+  return fields
+
+def _power_budget(apu, state, battery, contract):
+  rated = _NVME_MAX_W[state] if isinstance(state, int) and 0 <= state < len(_NVME_MAX_W) else None
+  subtotal = apu + rated if apu is not None and rated is not None else None
+  return {
+    'nvmePowerState': state if rated is not None else None,
+    'nvmeRatedWatts': rated,
+    'apuNvmeEstimatedWatts': round(subtotal, 2) if subtotal is not None else None,
+    'batteryNetWatts': round(battery, 2) if battery is not None else None,
+    'accountedInputWatts': round(subtotal + battery, 2)
+      if subtotal is not None and battery is not None else None,
+    'pdContractWatts': contract,
+  }
+
+def get_performance_snapshot():
+  cpu_info = cpu_utils.get_cpu_frequency_range()
+  cpu_clock = cpu_info.get('current') if cpu_info.get('supported') else None
+  gamescope = get_gamescope_stats()
+  state = _nvme_reported_state()
+  apu = get_package_power_watts()
+  budget = _power_budget(apu, state, _battery_net_watts(), _pd_contract_watts())
+  thermal = _thermal_readings()
+  thermal['fanExtraEstimatedWatts'] = fan_calibration.estimate_extra_at_rpm(thermal.get('internalFanRpm'))
+  return {
+    **budget,
+    **thermal,
+    'cpuClockMHz': cpu_clock,
+    'gpuClockMHz': get_current_gpu_clock_mhz(),
+    'powerWatts': apu,
+    'fps': gamescope.get('fps'),
+    'frameMs': gamescope.get('frameMs'),
+    'focus': gamescope.get('focus'),
+  }

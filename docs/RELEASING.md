@@ -1,0 +1,2 @@
+# Releasing
+Use a clean versioned commit. Change the version in package.json and sign the fixed update ZIP with the maintainer Ed25519 key kept outside Git. Upload PowerCell-update.zip and PowerCell-update.sig to the matching stable tag. Do not replace the release key or publish settings with an update. A prebuilt UI bundle is checked in; do not assume the machine's older source map mirrors the current edits.
