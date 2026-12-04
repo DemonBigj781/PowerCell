@@ -1,6 +1,4 @@
 """Temporary source-only updater until PowerCell is in the Decky Plugin Store."""
-import base64
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,11 +8,10 @@ import stat
 import subprocess
 import tempfile
 import threading
-from urllib.parse import quote
 
 REPOSITORY = "DemonBigj781/PowerCell"
-REPOSITORY_ID = 1483525287
-API = "https://api.github.com/repos/" + REPOSITORY
+SOURCE_URL = "https://github.com/" + REPOSITORY + ".git"
+MAX_FILE_SIZE = 1024 * 1024
 FILES = (
     "py_modules/hardware_locks.py", "py_modules/fan_calibration.py",
     "py_modules/telemetry.py", "py_modules/powercell_source_update.py",
@@ -30,58 +27,62 @@ def valid_sha(value):
     return isinstance(value,str) and HEX_SHA.fullmatch(value) is not None
 
 class GitHub:
-    def get(self,suffix=""):
-        # Use the host curl and trust store; do not inherit Decky's bundled
-        # library search path or run a home-directory executable as root.
-        with tempfile.TemporaryDirectory(prefix="powercell-github-") as temp:
-            data=Path(temp)/"response.json"
-            try:
-                result=subprocess.run(
-                    ["/usr/bin/curl","-q","--silent","--show-error","--proto","=https",
-                     "--connect-timeout","6","--max-time","11","--max-filesize","2097152",
-                     "--header","Accept: application/vnd.github+json",
-                     "--header","X-GitHub-Api-Version: 2022-11-28",
-                     "--user-agent","PowerCell-Decky","--output",str(data),
-                     "--write-out","%{http_code}","--",API+suffix],
-                    capture_output=True,timeout=13,text=True,
-                    env={"PATH":"/usr/bin:/bin","LC_ALL":"C"})
-            except (OSError,subprocess.SubprocessError) as e:
-                raise UpdateError("Could not run the Deck's GitHub download client.") from e
-            code=result.stdout.strip()
-            if result.returncode in (51,60,77):
-                raise UpdateError("The Deck could not validate GitHub's TLS certificate.")
-            if result.returncode:
-                raise UpdateError(f"GitHub connection failed (curl code {result.returncode}).")
-            if code!="200":
-                raise UpdateError(f"GitHub returned HTTP {code if code.isdigit() else 'unknown'}.")
-            if not data.is_file() or not 0<data.stat().st_size<=2097152:
-                raise UpdateError("GitHub response size is invalid.")
-            return json.loads(data.read_bytes())
+    def __init__(self, root):
+        self.root = Path(root)
+        self.env = {
+            "PATH": "/usr/bin:/bin", "LC_ALL": "C", "HOME": str(self.root),
+            "XDG_CONFIG_HOME": str(self.root), "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "https",
+        }
+
+    def _git(self, *args, timeout=8):
+        # Use an isolated bare store; never check out or execute fetched code.
+        # Bound pack writes as well as time, and disallow redirects and credentials.
+        try:
+            result = subprocess.run(
+                ["/usr/bin/prlimit", "--fsize=16777216:16777216", "--",
+                 "/usr/bin/git", "-C", str(self.root), "-c", "http.followRedirects=false",
+                 "-c", "credential.helper=", "-c", "core.hooksPath=/dev/null",
+                 "-c", "fetch.fsckObjects=true", *args],
+                capture_output=True, timeout=timeout, env=self.env,
+            )
+        except (OSError, subprocess.SubprocessError) as e:
+            raise UpdateError("The Deck's Git client could not finish the request.") from e
+        if result.returncode:
+            raise UpdateError("Could not read verified PowerCell source through Git.")
+        return result.stdout
 
     def head(self):
-        meta=self.get()
-        if meta.get("id")!=REPOSITORY_ID or meta.get("full_name")!=REPOSITORY:
-            raise UpdateError("The GitHub repository identity changed.")
-        ref=self.get("/git/ref/heads/main")
-        target=ref.get("object",{})
-        commit=target.get("sha")
-        if target.get("type")!="commit" or not valid_sha(commit):
+        self._git("init", "--bare", "--template=", "--quiet")
+        self._git(
+            "fetch", "--quiet", "--depth=1", "--no-tags", "--no-recurse-submodules",
+            "--no-auto-maintenance", SOURCE_URL, "refs/heads/main", timeout=20,
+        )
+        commit = self._git("rev-parse", "--verify", "FETCH_HEAD^{commit}").decode("ascii").strip()
+        if not valid_sha(commit):
             raise UpdateError("GitHub did not return a valid main-branch commit.")
         return commit
 
-    def file(self,path,commit):
+    def file(self, path, commit):
         if path not in FILES or not valid_sha(commit):
             raise UpdateError("Unexpected file or GitHub commit.")
-        record=self.get("/contents/"+quote(path,safe="/")+"?ref="+commit)
-        if record.get("type")!="file" or record.get("encoding")!="base64" or record.get("path")!=path:
-            raise UpdateError("GitHub did not return the expected source file.")
-        data=base64.b64decode("".join(record["content"].split()),validate=True)
-        if not 0<len(data)<=1024*1024 or len(data)!=record.get("size"):
+        entry = self._git("ls-tree", "-z", "-l", commit, "--", path)
+        fields, sep, name = entry.removesuffix(b"\0").partition(b"\t")
+        meta = fields.split()
+        if not sep or name != path.encode() or len(meta) != 4 or meta[:2] not in (
+            [b"100644", b"blob"], [b"100755", b"blob"],
+        ):
+            raise UpdateError("Git did not return the expected regular source file.")
+        blob = meta[2].decode("ascii")
+        size = int(meta[3])
+        if not valid_sha(blob) or not 0 < size <= MAX_FILE_SIZE:
+            raise UpdateError("Invalid source file size or object ID.")
+        data = self._git("cat-file", "blob", blob)
+        if len(data) != size:
             raise UpdateError("Invalid source file size.")
-        blob=hashlib.sha1(f"blob {len(data)}\0".encode()+data).hexdigest()
-        if blob!=record.get("sha"):
-            raise UpdateError("Source contents did not match GitHub's blob ID.")
         return data
+
 
 def validate(files):
     if set(files)!=set(FILES) or json.loads(files["package.json"]).get("name")!="powercell":
@@ -135,14 +136,15 @@ def update_now():
         from fan_calibration import active,UNIT
         if active(UNIT):raise UpdateError("Wait for fan calibration to finish.")
         root=Path(os.environ["DECKY_PLUGIN_DIR"])
-        api=GitHub()
-        phase = "finding the public GitHub commit"
-        commit=api.head()
-        marker=root/".powercell-source-revision"
-        if os.path.lexists(marker) and protected(marker) and marker.read_text().strip()==commit:
-            return {"status":"current","revision":commit[:8]}
-        phase = "downloading and checking the source files"
-        files={name:api.file(name,commit) for name in FILES}
+        with tempfile.TemporaryDirectory(prefix="powercell-git-") as temp:
+            api = GitHub(temp)
+            phase = "finding the public GitHub commit"
+            commit = api.head()
+            marker = root / ".powercell-source-revision"
+            if os.path.lexists(marker) and protected(marker) and marker.read_text().strip() == commit:
+                return {"status": "current", "revision": commit[:8]}
+            phase = "downloading and checking the source files"
+            files = {name: api.file(name, commit) for name in FILES}
         validate(files)
         if active(UNIT):raise UpdateError("Wait for fan calibration to finish.")
         phase = "installing the verified files"
