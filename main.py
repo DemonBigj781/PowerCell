@@ -276,9 +276,8 @@ class Plugin:
       return {'supported': False, 'error': str(e)}
 
   async def start_fan_power_calibration(self, mode="speed"):
-    if mode != "speed":
-      return {"status": "error", "message": "Wattage is a readout only. Reopen PowerCell to use RPM calibration."}
-    return fan_calibration.start()
+    # An older panel may still display the button until it is closed.
+    return {"status": "idle", "message": "Fan power is observed automatically at startup."}
 
   async def get_fan_power_calibration_status(self):
     return fan_calibration.status()
@@ -332,16 +331,23 @@ class Plugin:
     decky_plugin.logger.info("PowerCell Starting")
     migrations.migrate_hardware_locks()
     powertools_backend.start_backend()
+    self.fan_observation_task = asyncio.create_task(fan_calibration.observe_at_startup())
     if charge_limit.supports_charge_limit():
       charge_limit.initialize_charge_limit()
 
   # Function called first during the unload process, utilize this to handle your plugin being removed
   async def _unload(self):
+    task = getattr(self, 'fan_observation_task', None)
+    if task is not None:
+      task.cancel()
     decky_plugin.logger.info("PowerCell Unloading")
     powertools_backend.stop_backend()
     pass
 
   async def _uninstall(self):
+    task = getattr(self, 'fan_observation_task', None)
+    if task is not None:
+      task.cancel()
     decky_plugin.logger.info("PowerCell Uninstalling")
     powertools_backend.stop_backend()
     pass

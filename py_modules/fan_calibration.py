@@ -1,10 +1,7 @@
-"""Jupiter-only relative fan power calibration; no persistent fan override."""
+"""Read-only fan power observation on the Jupiter Steam Deck."""
+import asyncio
 import glob
 import json
-import os
-import re
-import stat
-import sys
 from pathlib import Path
 import signal
 import statistics
@@ -15,12 +12,8 @@ STOCK = 'jupiter-fan-control.service'
 UNIT = 'powercell-fan-calibration.service'
 STATE = Path('/run/powercell-fan-calibration/state.json')
 CURVE_STATE = STATE.with_name('last-calibration.json')
-CAP_STATE = STATE.with_name('apu-caps.json')
-CALIBRATION_CAP_UW = 7000000  # Only for recovering from the previous cap-based build.
-CLOCK_STATE = STATE.with_name('apu-clocks.json')
-CAP_LABELS = ('slowPPT', 'fastPPT')
+OBSERVED_STATE = STATE.with_name('startup-attempted')
 SYSTEMCTL = '/usr/bin/systemctl'
-APU_LIMIT_W = 12
 APU_MATCH_TOLERANCE_W = .5
 MIN_STEP_SAMPLES = 4
 MIN_FIT_STEPS = 5
@@ -28,12 +21,8 @@ RAMP_STEPS = 10
 NVME_ACTIVITY_MATCH = .05
 STEP_SECONDS = 1
 SAMPLE_INTERVAL = .1
-STOCK_FAN_CONFIG = Path('/usr/share/jupiter-fan-control/jupiter-config.yaml')
 
 class CalibrationError(Exception):
-    pass
-
-class PowerSampleError(CalibrationError):
     pass
 
 def ctl(*args, timeout=5, check=True):
@@ -51,220 +40,46 @@ def number(p):
 
 def sensors():
     if text('/sys/class/dmi/id/board_name') != 'Jupiter':
-        raise CalibrationError('Calibration is only enabled on the LCD Steam Deck.')
+        raise CalibrationError('Fan observation is only enabled on the LCD Steam Deck.')
     devices = {}
     for path in glob.glob('/sys/class/hwmon/hwmon*'):
         d = Path(path)
-        devices[text(d / 'name')] = d
+        try:
+            devices[text(d / 'name')] = d
+        except OSError:
+            continue
     try:
-        fan, gpu, cpu = (devices[n] for n in ('steamdeck_hwmon','amdgpu','k10temp'))
+        fan, gpu = (devices[n] for n in ('steamdeck_hwmon','amdgpu'))
         if text(fan/'fan1_label') != 'System Fan' or text(gpu/'power1_label') != 'slowPPT':
             raise ValueError()
-        return fan, gpu, cpu
+        return fan, gpu
     except (KeyError, ValueError, OSError) as e:
         raise CalibrationError('Required fan and APU sensors are unavailable.') from e
 
-def stock_max_fan_rpm(path=STOCK_FAN_CONFIG):
-    # Read the LCD model's stock limit, not a guessed or user-supplied RPM.
-    try:
-        info = path.lstat()
-        if info.st_uid != 0 or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
-            raise ValueError()
-        speeds = re.findall(r'^fan_max_speed:[ \t]*(\d+)[ \t]*(?:#.*)?$', text(path), re.M)
-        if len(speeds) != 1 or not 2000 <= int(speeds[0]) <= 8000:
-            raise ValueError()
-        return int(speeds[0])
-    except (ValueError, OSError) as e:
-        raise CalibrationError('Could not verify the stock maximum fan speed. The fan was not overridden.') from e
-
-def apu_cap_device():
-    devices = []
-    for path in glob.glob('/sys/class/hwmon/hwmon*'):
-        dev = Path(path)
-        try:
-            if text(dev / 'name') == 'amdgpu' and tuple(
-                    text(dev / f'power{i}_label') for i in (1, 2)) == CAP_LABELS:
-                devices.append(dev)
-        except OSError:
-            continue
-    if len(devices) != 1:
-        raise CalibrationError('Could not uniquely identify the Deck APU power caps.')
-    return devices[0]
-
-def restore_apu_cap():
-    if not CAP_STATE.exists():
-        return
-    hold = json.loads(CAP_STATE.read_text())
-    device = apu_cap_device()
-    if str(device.resolve()) != hold['device']:
-        raise CalibrationError('Could not identify the original APU controls for restoration.')
-    caps = hold['caps']
-    if len(caps) != 2 or any(
-            type(original) is not int or type(target) is not int
-            or not 0 < target == min(original, CALIBRATION_CAP_UW)
-            for original, target in caps):
-        raise CalibrationError('The APU cap recovery record is invalid.')
-    for i, (original, target) in enumerate(caps, 1):
-        path = device / f'power{i}_cap'
-        # Respect an externally changed cap rather than overriding it.
-        if original != target and number(path) == target:
-            path.write_text(str(original))
-            if number(path) != original:
-                raise CalibrationError('Could not restore the original APU cap.')
-    CAP_STATE.unlink()
-
-def clock_policies():
-    return {p.name: p for p in Path('/sys/devices/system/cpu/cpufreq').glob('policy*')
-            if re.fullmatch(r'policy[0-9]+', p.name)}
-
-def gpu_clock_state(gpu):
-    text_value = text(gpu / 'pp_od_clk_voltage')
-    active = re.search(r'^OD_SCLK:[ \t]*\n0:[ \t]*(\d+)Mhz[ \t]*\n1:[ \t]*(\d+)Mhz',
-                       text_value, re.M | re.I)
-    limits = re.search(r'^SCLK:[ \t]*(\d+)Mhz[ \t]+(\d+)Mhz', text_value, re.M | re.I)
-    mode = text(gpu / 'power_dpm_force_performance_level')
-    if not active or not limits or mode not in ('auto', 'manual'):
-        raise CalibrationError('The GPU clock range or its current mode could not be verified.')
-    low, high = map(int, active.groups())
-    floor, ceiling = map(int, limits.groups())
-    if not 0 < floor <= low <= high <= ceiling:
-        raise CalibrationError('The GPU clock range is outside the reported hardware limits.')
-    return mode, low, high
-
-def write_gpu_range(gpu, low, high):
-    path = gpu / 'pp_od_clk_voltage'
-    for command in (f's 0 {low}', f's 1 {high}', 'c'):
-        path.write_text(command)
-
-def lock_apu_clocks(gpu):
-    if CAP_STATE.exists():
-        restore_apu_cap()
-    if CLOCK_STATE.exists():
-        restore_apu_clocks()
-    device = apu_cap_device()
-    if device.resolve() != gpu.resolve():
-        raise CalibrationError('APU sensors and GPU clock controls do not match.')
-    policies = clock_policies()
-    if not policies:
-        raise CalibrationError('Linux did not expose CPU clock controls.')
-    cpu = {}
-    for name, policy in policies.items():
-        low = number(policy / 'scaling_min_freq')
-        high = number(policy / 'scaling_max_freq')
-        if not 0 < low <= high:
-            raise CalibrationError('Linux did not expose a valid CPU clock range.')
-        cpu[name] = (low, high)
-    mode, low, high = gpu_clock_state(device)
-    target = max(low, min(800, high))
-    held = {'device': str(device.resolve()), 'cpu': cpu, 'gpu': (mode, low, high, target)}
-    tmp = CLOCK_STATE.with_suffix('.tmp')
-    tmp.write_text(json.dumps(held))
-    tmp.replace(CLOCK_STATE)
-    for name, (minimum, maximum) in cpu.items():
-        policy = policies[name]
-        if (number(policy / 'scaling_min_freq'), number(policy / 'scaling_max_freq')) != (minimum, maximum):
-            raise CalibrationError('A CPU clock range changed before the sweep.')
-        if maximum != minimum:
-            (policy / 'scaling_max_freq').write_text(str(minimum))
-    if gpu_clock_state(device) != (mode, low, high):
-        raise CalibrationError('The GPU clock range changed before the sweep.')
-    if mode != 'manual':
-        (device / 'power_dpm_force_performance_level').write_text('manual')
-    if (low, high) != (target, target):
-        write_gpu_range(device, target, target)
-    verify_apu_clocks(device, held)
-    return held
-
-def verify_apu_clocks(gpu, held):
-    policies = clock_policies()
-    for name, (minimum, _) in held['cpu'].items():
-        policy = policies.get(name)
-        if policy is None or (number(policy / 'scaling_min_freq'), number(policy / 'scaling_max_freq')) != (minimum, minimum):
-            raise CalibrationError('A CPU clock limit changed during calibration. No estimate saved.')
-    target = held['gpu'][3]
-    if gpu_clock_state(gpu) != ('manual', target, target):
-        raise CalibrationError('The GPU clock limits changed during calibration. No estimate saved.')
-
-def restore_apu_clocks():
-    if not CLOCK_STATE.exists():
-        return
-    held = json.loads(CLOCK_STATE.read_text())
-    errors = []
-    policies = clock_policies()
-    for name, (minimum, maximum) in held['cpu'].items():
-        try:
-            policy = policies[name]
-            high = policy / 'scaling_max_freq'
-            if maximum != minimum and (number(policy / 'scaling_min_freq'), number(high)) == (minimum, minimum):
-                high.write_text(str(maximum))
-                if number(high) != maximum:
-                    raise OSError('CPU maximum readback failed')
-        except (KeyError, OSError, ValueError):
-            errors.append(name)
-    try:
-        gpu = apu_cap_device()
-        if str(gpu.resolve()) != held['device']:
-            raise CalibrationError('Original GPU no longer matches the clock snapshot.')
-        mode, low, high, target = held['gpu']
-        observed = gpu_clock_state(gpu)
-        # Restore only our temporary values; leave a new external profile alone.
-        if observed in (('manual', target, target), ('manual', low, high)):
-            if observed == ('manual', target, target) and (low, high) != (target, target):
-                write_gpu_range(gpu, low, high)
-            if mode != 'manual':
-                (gpu / 'power_dpm_force_performance_level').write_text(mode)
-            if gpu_clock_state(gpu) != (mode, low, high):
-                raise CalibrationError('GPU range did not restore.')
-    except (CalibrationError, OSError, ValueError):
-        errors.append('GPU')
-    if errors:
-        raise CalibrationError('Could not verify clock restoration: ' + ', '.join(errors))
-    CLOCK_STATE.unlink()
-
-def restore_apu_controls():
-    try:
-        restore_apu_clocks()
-    finally:
-        restore_apu_cap()
-
-def stop_cleanup():
-    try:
-        restore_apu_controls()
-    finally:
-        ctl('--no-block', 'start', STOCK)
-
-
-def check_thermal_safety(temps):
-    if max(temps) >= 66000:
-        raise CalibrationError(f"Safety cutoff: CPU {temps[0]/1000:.1f} °C / GPU {temps[1]/1000:.1f} °C (limit 66 °C).")
-
-def check_calibration_power(apu_w, battery_w):
-    if not 0 < battery_w < 30:
-        raise CalibrationError(f"Battery discharge read {battery_w:.1f} W; calibration requires a valid reading below 30 W.")
-    if not 0 < apu_w <= APU_LIMIT_W:
-        raise PowerSampleError(f"APU draw read {apu_w:.1f} W; calibration requires draw at or below {APU_LIMIT_W} W.")
+def on_battery():
+    return (number('/sys/class/power_supply/ACAD/online') == 0
+            and text('/sys/class/power_supply/BAT1/status') == 'Discharging')
 
 def read_sample(dev):
-    fan, gpu, cpu = dev
-    b=Path('/sys/class/power_supply/BAT1')
-    if number('/sys/class/power_supply/ACAD/online') or text(b/'status') != 'Discharging':
-        raise CalibrationError('Unplug USB-C to measure battery draw.')
-    if number(b/'capacity') < 25:
-        raise CalibrationError('Battery must be at least 25%.')
+    fan, gpu = dev
+    b = Path('/sys/class/power_supply/BAT1')
+    if not on_battery():
+        raise CalibrationError('Waiting for battery discharge to measure whole-Deck draw.')
     if number(fan/'fan1_fault'):
         raise CalibrationError('Fan fault detected.')
-    temps=[number(cpu/'temp1_input'),number(gpu/'temp1_input')]
     try:
-        w = number(gpu / 'power1_input') / 1e6
+        apu = number(gpu / 'power1_input') / 1e6
     except (OSError, ValueError):
-        w = number(gpu / 'power1_average') / 1e6
-    voltage=number(b/'voltage_now'); current=abs(number(b/'current_now'))
-    if text(b/'status')!='Discharging' or number('/sys/class/power_supply/ACAD/online'):
-        raise CalibrationError('Power source changed during the test.')
-    check_thermal_safety(temps)
-    check_calibration_power(w, voltage*current/1e12)
-    levels=tuple((p.name,text(p/'actual_brightness')) for p in sorted(Path('/sys/class/backlight').glob('*')))
-    return (number(fan/'fan1_input'),voltage*current/1e12-w,w,levels)
+        apu = number(gpu / 'power1_average') / 1e6
+    voltage, current = number(b/'voltage_now'), abs(number(b/'current_now'))
+    if not on_battery():
+        raise CalibrationError('Power source changed during the observation.')
+    battery = voltage * current / 1e12
+    if not 0 <= apu or not 0 < battery:
+        raise CalibrationError('The APU or battery did not report usable wattage.')
+    levels = tuple((p.name, text(p/'actual_brightness'))
+                   for p in sorted(Path('/sys/class/backlight').glob('*')))
+    return number(fan/'fan1_input'), battery-apu, apu, levels
 
 def nvme_busy_ticks():
     # Block I/O counters do not send a command to the drive or wake it.
@@ -319,14 +134,13 @@ def timed_snapshot(read, sleep, monotonic, start):
 def cubic_fraction(rpm, low, high):
     return ((rpm / high) ** 3 - (low / high) ** 3) / (1 - (low / high) ** 3)
 
-def average_step(target, samples):
+def average_step(samples):
     if len(samples) < MIN_STEP_SAMPLES:
         return None
     if any(x[3] != samples[0][3] for x in samples):
         raise CalibrationError('Screen brightness changed during the ramp.')
     storage = [x[4] for x in samples if x[4] is not None]
     return {
-        'targetRpm': target,
         'samples': len(samples),
         'rpm': statistics.mean(x[0] for x in samples),
         'apuWatts': statistics.mean(x[2] for x in samples),
@@ -377,7 +191,7 @@ def estimate(steps):
     def reported(row):
         return {name: (round(value) if name == 'rpm' else round(value, 2))
                 for name, value in row.items()
-                if name in ('targetRpm', 'samples', 'rpm', 'apuWatts', 'batteryWatts')}
+                if name in ('samples', 'rpm', 'apuWatts', 'batteryWatts')}
     return {
         'baselineRpm': round(lo), 'higherRpm': round(hi), 'extraWatts': round(delta, 2),
         'cubicModelAtFullWatts': round(slope, 2), 'fitSteps': len(points),
@@ -385,37 +199,15 @@ def estimate(steps):
         'fitEndpoints': [reported(points[0]), reported(points[-1])],
     }
 
-def ramp_targets(max_rpm, cooling_floor):
-    if not 0 <= cooling_floor <= max_rpm / 2:
-        raise CalibrationError('Automatic cooling is already requesting more than half speed. No fan override applied.')
-    presets = [round(max_rpm * index / RAMP_STEPS) for index in range(1, RAMP_STEPS+1)]
-    first_allowed = next(rpm for rpm in presets if rpm >= cooling_floor)
-    return [max(first_allowed, rpm) for rpm in presets]
-
-
-def sweep(read, target, take, restore, max_rpm, stock_target, sleep=time.sleep,
-          monotonic=time.monotonic):
-    original = read()
-    # Never command a speed lower than the stock controller's pre-test
-    # request. Rounding up the first targets is safer than slowing the fan.
-    cooling_floor = max(original[0], stock_target)
-    targets = ramp_targets(max_rpm, cooling_floor)
+def observe(read, sleep=time.sleep, monotonic=time.monotonic):
+    start = monotonic()
     steps = []
-    try:
-        take()
-        start = monotonic()
-        for index, goal in enumerate(targets):
-            step_start = start + index * STEP_SECONDS
-            if monotonic() >= step_start + STEP_SECONDS:
-                continue
-            target(goal)
-            samples = timed_snapshot(read, sleep, monotonic, start=step_start)
-            row = average_step(goal, samples)
-            if row is not None:
-                steps.append(row)
-    finally:
-        restore()
-    return estimate(steps)
+    for index in range(RAMP_STEPS):
+        samples = timed_snapshot(read, sleep, monotonic, start + index * STEP_SECONDS)
+        row = average_step(samples)
+        if row is not None:
+            steps.append(row)
+    return steps
 
 def write_state(path, info):
     tmp = path.with_suffix('.tmp')
@@ -473,6 +265,14 @@ def estimate_extra_at_rpm(rpm):
             return round(extra * cubic_fraction(rpm, lo, hi), 2)
     return None
 
+def estimate_model_at_rpm(rpm):
+    bounds = calibrated_range()
+    if bounds and isinstance(rpm, (int, float)):
+        lo, hi, extra = bounds
+        if lo <= rpm <= hi:
+            return round(extra * (rpm / hi)**3 / (1 - (lo / hi)**3), 2)
+    return None
+
 def estimate_manual_at_rpm(rpm, reference):
     reference = validate_manual_reference(reference)
     if not reference or not isinstance(rpm, (int, float)):
@@ -493,91 +293,72 @@ def estimate_manual_at_rpm(rpm, reference):
 def start():
     try:
         if active(UNIT):
-            return {'status':'running'}
-        try:
-            read_sample(sensors())
-        except PowerSampleError:
-            pass  # The service can wait briefly without changing fan speed.
-        stock_max_fan_rpm()
-        if not active(STOCK):
-            raise CalibrationError('Automatic Jupiter fan control must be running first.')
+            return {'status': 'running'}
+        if OBSERVED_STATE.exists():
+            return status()
+        sensors()
+        if not on_battery() or not active(STOCK):
+            return {'status': 'waiting'}
         subprocess.run(['/usr/bin/systemd-run','--quiet','--collect','--unit='+UNIT,
-                        '--property=RuntimeMaxSec=55s','--property=TimeoutStopSec=5s',
+                        '--property=RuntimeMaxSec=45s','--property=TimeoutStopSec=5s',
                         '--property=RuntimeDirectory=powercell-fan-calibration',
                         '--property=RuntimeDirectoryPreserve=yes',
-                        '--property=ExecStopPost=/usr/bin/python3 -I -B ' + json.dumps(str(Path(__file__).resolve())) + ' --restore',
                         '/usr/bin/python3','-I','-B',str(Path(__file__).resolve())],
                        check=True,timeout=5,capture_output=True)
-        return {'status':'running'}
-    except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
-        return {'status':'error','message':str(e) if isinstance(e,CalibrationError) else 'Calibration could not start.'}
+        return {'status': 'running'}
+    except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
+        return {'status': 'error', 'message': str(e) if isinstance(e,CalibrationError) else 'Fan observation could not start.'}
+
+async def observe_at_startup():
+    # Before the panel is opened, start one observation per boot once the
+    # stock controller and battery readings are available. Never delay login.
+    for _ in range(12):
+        result = await asyncio.to_thread(start)
+        if result['status'] != 'waiting':
+            return
+        await asyncio.sleep(10)
 
 def main():
     def interrupted(*_):
-        raise CalibrationError('Calibration was interrupted.')
-    signal.signal(signal.SIGTERM,interrupted)
+        raise CalibrationError('Fan observation was interrupted.')
+    signal.signal(signal.SIGTERM, interrupted)
     previous = saved_curve()
     if previous and not CURVE_STATE.exists():
         write_state(CURVE_STATE, previous)
     write_status(status='running')
     try:
-        dev=sensors()
-        max_rpm = stock_max_fan_rpm()
-        if not active(STOCK):
-            raise CalibrationError('Stock fan service was not active.')
-        try:
-            read_sample(dev)
-        except PowerSampleError:
-            pass
-        try:
-            clocks = lock_apu_clocks(dev[1])
-        except (CalibrationError, OSError, ValueError):
-            # Do not sweep if recovery fails. Otherwise the matched snapshots
-            # can work with stock clocks, without inventing a fixed wattage.
-            restore_apu_controls()
-            clocks = None
-        phase = 'baseline'
-        def take():
-            nonlocal phase
-            if not active(STOCK):
-                raise CalibrationError('Stock fan service changed before the sweep.')
-            phase = 'half/full-speed test'
-            ctl('stop',STOCK)
-        def restore():
-            nonlocal phase
-            ctl('start',STOCK)
-            if not active(STOCK):
-                raise CalibrationError('Stock fan service did not restart; systemd will retry.')
-            phase = 'baseline after automatic control resumed'
+        dev = sensors()
+        if not active(STOCK) or not on_battery():
+            write_status(status='idle', message='Automatic fan control and battery discharge are needed to observe fan watts.')
+            return
+        OBSERVED_STATE.touch()
         last_ticks, last_time = None, None
         def sample_phase():
             nonlocal last_ticks, last_time
+            sample = read_sample(dev)
+            ticks, now = nvme_busy_ticks(), time.monotonic()
+            activity = storage_load(last_ticks, ticks, now-last_time) if last_time is not None else None
+            last_ticks, last_time = ticks, now
+            return (*sample, activity)
+        last_error = None
+        points = []
+        for _ in range(3):
+            steps = observe(sample_phase)
+            if steps and points and steps[0]['brightness'] != points[0]['brightness']:
+                points = []
+            points.extend(steps)
             try:
-                if clocks is not None:
-                    verify_apu_clocks(dev[1], clocks)
-                sample = read_sample(dev)
-                ticks, now = nvme_busy_ticks(), time.monotonic()
-                activity = storage_load(last_ticks, ticks, now - last_time) if last_time is not None else None
-                last_ticks, last_time = ticks, now
-                return (*sample, activity)
+                result = estimate(points)
             except CalibrationError as e:
-                raise type(e)(f'{phase.capitalize()}: {e}') from e
-        stock_target = number(dev[0] / 'fan1_target')
-        result=sweep(sample_phase,lambda rpm:(dev[0]/'fan1_target').write_text(str(rpm)),take,restore,max_rpm,stock_target)
-        restore_apu_controls()
-        complete = {'status': 'complete', 'clocksPinned': clocks is not None, **result}
-        write_state(CURVE_STATE, complete)
-        write_status(**complete)
+                last_error = e
+                continue
+            complete = {'status': 'complete', **result}
+            write_state(CURVE_STATE, complete)
+            write_status(**complete)
+            return
+        raise last_error
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
-        write_status(status='error',message=str(e) if isinstance(e,CalibrationError) else 'Calibration stopped; no result saved.')
-    finally:
-        try:
-            restore_apu_controls()
-        except (CalibrationError, OSError, ValueError):
-            write_status(status='error', message='Could not verify APU clock restoration. The service will retry cleanup.')
+        write_status(status='error', message=str(e) if isinstance(e, CalibrationError) else 'Fan observation stopped; no estimate saved.')
 
-if __name__=='__main__':
-    if sys.argv[1:] == ['--restore']:
-        stop_cleanup()
-    else:
-        main()
+if __name__ == '__main__':
+    main()

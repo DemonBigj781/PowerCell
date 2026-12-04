@@ -21039,43 +21039,7 @@ const calculateDisabled = (option, advancedState) => {
     }
     return { disabled: false, hideIfDisabled: false };
 };
-const startFanCalibration = callable("start_fan_power_calibration");
 const getFanCalibrationStatus = callable("get_fan_power_calibration_status");
-const FanPowerCalibration = () => {
-    const [status, setStatus] = SP_REACT.useState({status: "idle"});
-    SP_REACT.useEffect(() => {
-        let mounted = true;
-        getFanCalibrationStatus().then(next => { if (mounted) setStatus(next || {status: "idle"}); }).catch(() => {});
-        return () => { mounted = false; };
-    }, []);
-    SP_REACT.useEffect(() => {
-        if (status.status !== "running") return;
-        let mounted = true;
-        const timer = window.setInterval(() => {
-            getFanCalibrationStatus().then(next => { if (mounted && next) setStatus(next); })
-                .catch(() => { if (mounted) setStatus({status:"error", message:"Could not read calibration status."}); });
-        }, 1500);
-        return () => { mounted = false; window.clearInterval(timer); };
-    }, [status.status]);
-    const averages = status.fitEndpoints?.length === 2
-        ? ` Fit used ${status.fitSteps} step averages. APU averaged ${status.fitEndpoints[0].apuWatts} W at the low point and ${status.fitEndpoints[1].apuWatts} W at the high point.`
-        : "";
-    const model = Number.isFinite(status.cubicModelAtFullWatts)
-        ? ` Speed-dependent model at the highest measured RPM: ${status.cubicModelAtFullWatts} W (est., excludes fixed draw).`
-        : "";
-    const message = status.status === "complete"
-        ? `${status.extraWatts} W extra from ${status.baselineRpm} to ${status.higherRpm} RPM. Automatic fan control resumed.${averages}${model}`
-        : status.message || (status.status === "running" ? "Recording wattage during the fan ramp. Keep the Deck unplugged." : "Ten fixed RPM presets (10% to 100%), sampled once per tenth of a second. Starts at or above the current automatic cooling request. Run unplugged.");
-    return window.SP_REACT.createElement(DeckyRow, null,
-        window.SP_REACT.createElement(DeckyButton, {
-            onClick: async () => {
-                setStatus({ ...status, status: "running" });
-                try { setStatus({ ...status, ...(await startFanCalibration() || {status:"error", message:"Could not start calibration."}) }); }
-                catch { setStatus({status:"error", message:"Could not start calibration."}); }
-            },
-            disabled: status.status === "running", layout: "below", description: message,
-        }, "Fan Power Reading Calibration"));
-};
 let powerCellTitleNode = null;
 const setPowerCellTitleNode = (node) => { powerCellTitleNode = node; };
 
@@ -21211,7 +21175,6 @@ const AdvancedOptions = () => {
     return (window.SP_REACT.createElement(DeckySection, { title: t('ADVANCED_OPTIONS_TITLE', 'Advanced Options') },
         window.SP_REACT.createElement(ErrorBoundary, { title: "Advanced Options" },
             window.SP_REACT.createElement(ArrowToggleButton, { cacheKey: "simpleDeckyTDP.advancedOptionButton", defaultOpen: true },
-                window.SP_REACT.createElement(FanPowerCalibration, null),
                 window.SP_REACT.createElement(FanPowerReference, null),
                 window.SP_REACT.createElement(ReloadPowerCellButton, null),
                 window.SP_REACT.createElement(UpdateAndReloadPowerCell, null),
@@ -21593,7 +21556,7 @@ const PerformanceReadout = () => {
     }, []);
     const { cpuClockMHz, gpuClockMHz, powerWatts, fps, frameMs, focus,
         nvmePowerState, nvmeRatedWatts, batteryNetWatts, batteryState,
-        pdContractWatts, internalFanRpm, cpuTempC, gpuTempC, fanExtraEstimatedWatts, fanManualEstimatedWatts } = snapshot || {};
+        pdContractWatts, internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanManualEstimatedWatts } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
     const battery = batteryPresentation(batteryNetWatts, batteryState);
     return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
@@ -21611,7 +21574,7 @@ const PerformanceReadout = () => {
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "USB-C Contract (limit)", bottomSeparator: "none" }, formatWatts(pdContractWatts))),
         window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: "Internal Fan", bottomSeparator: "none" }, Number.isFinite(internalFanRpm) ? `${internalFanRpm} RPM${Number.isFinite(fanManualEstimatedWatts) ? " · " + fanManualEstimatedWatts.toFixed(2) + " W (manual ref. est.)" : Number.isFinite(fanExtraEstimatedWatts) ? " · " + fanExtraEstimatedWatts.toFixed(2) + " W extra (est.)" : ""}` : "Unavailable")),
+            window.SP_REACT.createElement(DeckyField, { label: "Internal Fan", bottomSeparator: "none" }, Number.isFinite(internalFanRpm) ? `${internalFanRpm} RPM${Number.isFinite(fanManualEstimatedWatts) ? " · " + fanManualEstimatedWatts.toFixed(2) + " W (manual ref. est.)" : Number.isFinite(fanModelEstimatedWatts) ? " · " + fanModelEstimatedWatts.toFixed(2) + " W fan (est.)" : ""}` : "Unavailable")),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "CPU / GPU Temperature", bottomSeparator: "none" }, `${Number.isFinite(cpuTempC) ? cpuTempC + " °C" : "—"} / ${Number.isFinite(gpuTempC) ? gpuTempC + " °C" : "—"}`)),
         window.SP_REACT.createElement(HardwareLimits, null),

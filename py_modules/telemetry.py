@@ -321,7 +321,7 @@ def get_performance_snapshot():
   budget = _power_budget(apu, state, battery_watts, _pd_contract_watts())
   budget['batteryState'] = battery_state
   thermal = _thermal_readings()
-  thermal['fanExtraEstimatedWatts'] = fan_calibration.estimate_extra_at_rpm(thermal.get('internalFanRpm'))
+  thermal['fanModelEstimatedWatts'] = fan_calibration.estimate_model_at_rpm(thermal.get('internalFanRpm'))
   return {
     **budget,
     **thermal,
