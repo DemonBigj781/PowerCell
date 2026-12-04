@@ -15,6 +15,7 @@ SYSTEMCTL = '/usr/bin/systemctl'
 APU_LIMIT_W = 12
 APU_MATCH_TOLERANCE_W = .5
 MIN_MATCHES = 3
+NVME_ACTIVITY_MATCH = .05
 BASELINE_ATTEMPTS = 12
 WINDOW_SAMPLES = 5
 
@@ -81,6 +82,30 @@ def read_sample(dev):
     levels=tuple((p.name,text(p/'actual_brightness')) for p in sorted(Path('/sys/class/backlight').glob('*')))
     return (number(fan/'fan1_input'),voltage*current/1e12-w,w,levels)
 
+def nvme_busy_ticks():
+    # Block I/O counters do not send a command to the drive or wake it.
+    counts = {}
+    for path in sorted(Path('/sys/block').glob('nvme*n*')):
+        try:
+            counts[path.name] = int(text(path / 'stat').split()[9])
+        except (OSError, ValueError, IndexError):
+            return None
+    return counts or None
+
+def storage_load(previous, current, elapsed):
+    if previous is None or current is None or elapsed < .15 or elapsed > 3:
+        return None
+    if previous.keys() != current.keys() or any(current[k] < previous[k] for k in current):
+        return None
+    return sum(current[k] - previous[k] for k in current) / (1000 * elapsed)
+
+def comparable_storage(*samples):
+    activity = [sample[4] for sample in samples]
+    if all(load is None for load in activity):
+        return True  # No usable disk activity counters in this window.
+    return all(load is not None for load in activity) and max(activity) - min(activity) <= NVME_ACTIVITY_MATCH
+
+
 def med(xs, i):
     return statistics.median(x[i] for x in xs)
 
@@ -109,7 +134,7 @@ def matched_power_differences(a, b, c):
             for k, after in enumerate(c):
                 apu = (before[2], raised[2], after[2])
                 span = max(apu) - min(apu)
-                if span <= APU_MATCH_TOLERANCE_W:
+                if span <= APU_MATCH_TOLERANCE_W and comparable_storage(before, raised, after):
                     matches.append((span, i, j, k))
     used = (set(), set(), set())
     deltas, baseline_drift = [], []
@@ -122,7 +147,7 @@ def matched_power_differences(a, b, c):
         baseline_drift.append(abs(before - after))
         deltas.append(raised - (before + after) / 2)
     if len(deltas) < MIN_MATCHES:
-        raise CalibrationError('Not enough overlapping APU wattage samples at both fan speeds. No calibration saved.')
+        raise CalibrationError('Not enough samples at comparable APU and storage loads across fan speeds. No calibration saved.')
     if statistics.median(baseline_drift) > .30 or max(deltas) - min(deltas) > .45:
         raise CalibrationError('Matched wattage differences fluctuated too much. No calibration saved.')
     return deltas
@@ -247,9 +272,15 @@ def main():
             if not active(STOCK):
                 raise CalibrationError('Stock fan service did not restart; systemd will retry.')
             phase = 'baseline after automatic control resumed'
+        last_ticks, last_time = None, None
         def sample_phase():
+            nonlocal last_ticks, last_time
             try:
-                return read_sample(dev)
+                sample = read_sample(dev)
+                ticks, now = nvme_busy_ticks(), time.monotonic()
+                activity = storage_load(last_ticks, ticks, now - last_time) if last_time is not None else None
+                last_ticks, last_time = ticks, now
+                return (*sample, activity)
             except CalibrationError as e:
                 raise type(e)(f'{phase.capitalize()}: {e}') from e
         result=sweep(sample_phase,lambda rpm:(dev[0]/'fan1_target').write_text(str(rpm)),take,restore)
