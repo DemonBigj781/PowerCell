@@ -30,14 +30,9 @@ CPU clock changes are applied and persisted for the active profile immediately.
 
 ## Hardware Locks
 
-On Steam Deck, **Advanced Options > Hardware Locks** exposes lock toggles for:
-
-- TDP ceiling
-- CPU ceiling
-- GPU ceiling
-
-Extended ranges are only available when the BIOS/kernel report a higher safe ceiling.
-When a hardware lock is enabled, PowerCell uses that detected cap automatically.
+On Steam Deck, **Advanced Options > Hardware Locks** shows the TDP and CPU
+ceilings reported by Linux, or the 15 W and 3500 MHz fallbacks if unavailable.
+These ceilings do not raise lower profile settings. The GPU lock remains manual.
 
 ## Telemetry
 

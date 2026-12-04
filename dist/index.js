@@ -18817,7 +18817,6 @@ const initialState$1 = {
     pluginVersionNum: "",
     hardwareLockInfo: {
         locks: {
-            cpu: { enabled: false, allowOverclock: false, maximum: 3500 },
             gpu: { enabled: false, allowOverclock: false, maximum: 1600 },
         },
         limits: {
@@ -21207,7 +21206,6 @@ const HardwareLocks = () => {
     }
     const update = (path, value) => dispatch(updateAdvancedOption({ statePath: path, value, deviceName }));
     const locks = {
-        cpu: lodashExports.get(advancedState, "hardwareLocks.cpu", hardwareLockInfo.locks.cpu),
         gpu: lodashExports.get(advancedState, "hardwareLocks.gpu", hardwareLockInfo.locks.gpu),
     };
     return (window.SP_REACT.createElement(DeckySection, { title: t("HARDWARE_LOCKS_TITLE", "Hardware Locks") },
@@ -21215,7 +21213,10 @@ const HardwareLocks = () => {
             window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyField, { label: "Max TDP Ceiling", bottomSeparator: "none" },
                     `${hardwareLockInfo.limits.tdp.detectedMaximum} W (${hardwareLockInfo.limits.tdp.driverReported ? "Linux" : "fallback"})`))),
-        window.SP_REACT.createElement(HardwareLockGroup, { title: t("HARDWARE_LOCK_CPU_TITLE", "CPU"), permissionLabel: t("HARDWARE_LOCK_CPU_OVERCLOCK", "Enable CPU Overclock"), permissionDescription: t("HARDWARE_LOCK_CPU_OVERCLOCK_DESC", "Allow a CPU ceiling above the stock 3500 MHz limit."), lockLabel: t("HARDWARE_LOCK_CPU_ENABLE", "Lock CPU Maximum"), sliderLabel: t("HARDWARE_LOCK_CPU_MAXIMUM", "CPU Maximum"), permissionPath: HardwareLockPaths.CPU_ALLOW_OVERCLOCK, enabledPath: HardwareLockPaths.CPU_ENABLED, maximumPath: HardwareLockPaths.CPU_MAXIMUM, permissionKey: "allowOverclock", lock: locks.cpu, limit: hardwareLockInfo.limits.cpu, update: update }),
+        window.SP_REACT.createElement(DeckySection, { title: t("HARDWARE_LOCK_CPU_TITLE", "CPU") },
+            window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(DeckyField, { label: "Max CPU Ceiling", bottomSeparator: "none" },
+                    `${hardwareLockInfo.limits.cpu.detectedMaximum} MHz (${hardwareLockInfo.limits.cpu.driverReported ? "Linux" : "fallback"})`))),
         window.SP_REACT.createElement(HardwareLockGroup, { title: t("HARDWARE_LOCK_GPU_TITLE", "GPU"), permissionLabel: t("HARDWARE_LOCK_GPU_OVERCLOCK", "Enable GPU Overclock"), permissionDescription: t("HARDWARE_LOCK_GPU_OVERCLOCK_DESC", "Allow a GPU ceiling above the stock 1600 MHz limit."), lockLabel: t("HARDWARE_LOCK_GPU_ENABLE", "Lock GPU Maximum"), sliderLabel: t("HARDWARE_LOCK_GPU_MAXIMUM", "GPU Maximum"), permissionPath: HardwareLockPaths.GPU_ALLOW_OVERCLOCK, enabledPath: HardwareLockPaths.GPU_ENABLED, maximumPath: HardwareLockPaths.GPU_MAXIMUM, permissionKey: "allowOverclock", lock: locks.gpu, limit: hardwareLockInfo.limits.gpu, update: update })));
 };
 
@@ -21623,6 +21624,7 @@ const CpuClockControls = () => {
     const [clockInfo, setClockInfo] = SP_REACT.useState(null);
     const activeGameId = useSelector(activeGameIdSelector);
     const dispatch = useDispatch();
+    const cpuLimit = useSelector(hardwareLockInfoSelector).limits.cpu;
     const refreshClockInfo = () => {
         return getCpuClockInfo()
             .then((info) => setClockInfo(info || { supported: false }))
@@ -21640,7 +21642,7 @@ const CpuClockControls = () => {
         return null;
     }
     const minLimit = Number(clockInfo.min);
-    const maxLimit = Number(clockInfo.max);
+    const maxLimit = Number(cpuLimit.detectedMaximum);
     const step = Number(clockInfo.step || 50);
     let currentMin = Number(clockInfo.currentMin || minLimit);
     let currentMax = Number(clockInfo.currentMax || maxLimit);

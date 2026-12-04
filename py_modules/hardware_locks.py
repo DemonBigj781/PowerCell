@@ -20,11 +20,6 @@ LEGACY_ADVANCED_KEYS = (
 
 def default_hardware_locks():
   return {
-    'cpu': {
-      'enabled': False,
-      'allowOverclock': False,
-      'maximum': STOCK_LIMITS['cpu'],
-    },
     'gpu': {
       'enabled': False,
       'allowOverclock': False,
@@ -98,10 +93,10 @@ def detect_hardware_limits():
       cpu_min_values.append(value // 1000)
   for path in glob.glob('/sys/devices/system/cpu/cpufreq/policy*/cpuinfo_max_freq'):
     value = _read_int(path)
-    if value and value > 0:
+    if value and value >= 1000:
       cpu_max_values.append(value // 1000)
   detected_cpu_min = min(cpu_min_values) if cpu_min_values else 400
-  detected_cpu_max = min(cpu_max_values) if cpu_max_values else STOCK_LIMITS['cpu']
+  detected_cpu_max = min(cpu_max_values) if cpu_max_values else None
 
   gpu_range = _first_gpu_od_range()
   detected_gpu_min = gpu_range[0] if gpu_range else 200
@@ -120,6 +115,7 @@ def detect_hardware_limits():
       'minimum': detected_cpu_min,
       'stockMaximum': STOCK_LIMITS['cpu'],
       'detectedMaximum': detected_cpu_max,
+      'driverReported': detected_cpu_max is not None,
       'step': 50,
       'unit': 'MHz',
     },
@@ -144,7 +140,7 @@ def normalize_detected_limits(limits):
   for domain, stock_maximum in STOCK_LIMITS.items():
     raw = (limits or {}).get(domain, {})
     detected_maximum = raw.get('detectedMaximum', stock_maximum)
-    if not _is_number(detected_maximum) or detected_maximum <= 0 or (domain != 'tdp' and detected_maximum < stock_maximum):
+    if not _is_number(detected_maximum) or detected_maximum <= 0 or (domain == 'gpu' and detected_maximum < stock_maximum):
       detected_maximum = stock_maximum
     minimum = raw.get('minimum', defaults[domain]['minimum'])
     if not _is_number(minimum) or minimum <= 0:
@@ -199,12 +195,6 @@ def normalize_hardware_locks(raw_locks, detected_limits=None):
   raw_locks = raw_locks if isinstance(raw_locks, dict) else {}
 
   return {
-    'cpu': _normalize_domain(
-      raw_locks.get('cpu'),
-      defaults['cpu'],
-      limits['cpu'],
-      'allowOverclock',
-    ),
     'gpu': _normalize_domain(
       raw_locks.get('gpu'),
       defaults['gpu'],
@@ -221,19 +211,13 @@ def migrate_legacy_advanced(advanced, detected_limits=None):
   locks = deepcopy(migrated.get('hardwareLocks', default_hardware_locks()))
 
   locks.pop('tdp', None)  # Drop the retired preference from saved settings.
-  if migrated.get('deckCustomCpuMaxEnabled') is True:
-    locks.setdefault('cpu', {})['allowOverclock'] = True
-  if _is_number(migrated.get('deckCustomCpuMax')):
-    locks.setdefault('cpu', {})['maximum'] = migrated['deckCustomCpuMax']
+  locks.pop('cpu', None)  # CPU follows the Linux ceiling, like TDP.
   if migrated.get('deckCustomGpuMaxEnabled') is True:
     locks.setdefault('gpu', {})['allowOverclock'] = True
   if _is_number(migrated.get('deckCustomGpuMax')):
     locks.setdefault('gpu', {})['maximum'] = migrated['deckCustomGpuMax']
 
-  for domain in ('cpu', 'gpu'):
-    locks.setdefault(domain, {})['enabled'] = bool(
-      locks.get(domain, {}).get('enabled', False)
-    )
+  locks.setdefault('gpu', {})['enabled'] = bool(locks.get('gpu', {}).get('enabled', False))
 
   migrated['hardwareLocks'] = normalize_hardware_locks(locks, detected_limits)
   for key in LEGACY_ADVANCED_KEYS:
@@ -283,15 +267,10 @@ def apply_hardware_lock_ceilings(profile, locks, detected_limits=None):
   if _is_number(profile_tdp):
     effective['tdp'] = min(profile_tdp, limits['tdp']['detectedMaximum'])
 
-  cpu_lock = locks['cpu']
-  cpu_ceiling = limits['cpu']['detectedMaximum'] \
-    if cpu_lock['allowOverclock'] else limits['cpu']['stockMaximum']
-  if cpu_lock['enabled']:
-    cpu_ceiling = min(cpu_ceiling, cpu_lock['maximum'])
-  if _is_number(effective.get('maxCpuFrequency')) or cpu_lock['enabled']:
-    profile_max = effective.get('maxCpuFrequency')
-    maximum = min(profile_max, cpu_ceiling) \
-      if _is_number(profile_max) else cpu_ceiling
+  cpu_ceiling = limits['cpu']['detectedMaximum']
+  profile_max = effective.get('maxCpuFrequency')
+  if _is_number(profile_max):
+    maximum = min(profile_max, cpu_ceiling)
     minimum = effective.get('minCpuFrequency')
     if _is_number(minimum) and minimum > maximum:
       effective['minCpuFrequency'] = maximum
