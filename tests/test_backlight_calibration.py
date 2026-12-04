@@ -172,3 +172,19 @@ class BacklightCalibrationTest(unittest.TestCase):
             'backlightCalibrationFailed': False})
         self.assertTrue(cal.calibration_readout({'status': 'complete',
                        'screenPowerMessage': 'Brightness drift'})['backlightCalibrationFailed'])
+
+    def test_half_brightness_rounding_is_not_dimming(self):
+        (self.dev / 'brightness').write_text('32767')
+        (self.dev / 'max_brightness').write_text('65535')
+        with patch.object(cal, 'observe', side_effect=lambda read, *_args, **_kwargs: read()):
+            actual = cal.observe_at_brightness(lambda: cal.number(self.dev / 'brightness'),
+                                               sleep=lambda _: None)
+        self.assertEqual(actual, 32767)
+        self.assertFalse(cal.BRIGHTNESS_STATE.exists())
+        self.assertFalse(cal.brightness_matches(32700, 32768, 65535))
+        self.assertFalse(cal.brightness_matches(127, 128, 255))
+
+    def test_passive_fan_failure_explains_limited_rpm_span(self):
+        rows = [{'rpm': value} for value in (1466, 1500, 1500, 1505, 1526)]
+        with self.assertRaisesRegex(cal.CalibrationError, '1466 to 1526 RPM'):
+            cal.estimate(rows)

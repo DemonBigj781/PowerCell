@@ -187,6 +187,9 @@ def brightness_groups(steps):
 def estimate(steps):
     if len(steps) < MIN_FIT_STEPS:
         raise CalibrationError('Not enough valid one-second averages. No estimate saved.')
+    low, high = (round(fn(row['rpm'] for row in steps)) for fn in (min, max))
+    if high - low < 1000:
+        raise CalibrationError(f'Automatic fan speed only ranged from {low} to {high} RPM; not enough to estimate power.')
     candidates = []
     for seed in sorted(steps, key=lambda x: x['apuWatts']):
         group = [seed]
@@ -485,6 +488,13 @@ def estimate_backlight_watts():
     return round(delta * level / (bright - dim), 2)
 
 
+def brightness_matches(level, target, maximum):
+    # Gamescope/sysfs can disagree on rounding 50% of an odd 16-bit range.
+    # Tolerate only a single raw count on high-resolution backlights, never
+    # real dimming or a step on a low-resolution backlight.
+    return abs(level - target) <= (1 if maximum >= 1000 else 0)
+
+
 def restore_brightness():
     record = read_state(BRIGHTNESS_STATE)
     if not record:
@@ -499,9 +509,10 @@ def restore_brightness():
         raise CalibrationError('The original screen brightness could not be verified.')
     requested = dev / 'brightness'
     # A user or desktop change wins; never overwrite a new request.
-    if number(requested) == target and original != target:
+    if (brightness_matches(number(requested), target, maximum)
+            and not brightness_matches(original, target, maximum)):
         requested.write_text(str(original))
-        if number(requested) != original:
+        if not brightness_matches(number(requested), original, maximum):
             raise CalibrationError('The original screen brightness did not restore.')
     BRIGHTNESS_STATE.unlink()
 
@@ -578,9 +589,9 @@ def observe_at_brightness(read, percent=50, seconds=RAMP_STEPS, sleep=time.sleep
         for step in range(17):
             check()
             level = number(requested)
-            if level != target:
+            if not brightness_matches(level, target, maximum):
                 if not 0 <= level <= maximum or writes >= 3:
-                    raise CalibrationError('Could not hold the test brightness against automatic dimming.')
+                    raise CalibrationError(f'Could not hold {percent}% brightness: requested {target}, got {level} (raw levels).')
                 # Preserve the latest external request if the desktop/user
                 # changes brightness while PowerCell is measuring.
                 write_state(BRIGHTNESS_STATE, {'device': str(dev.resolve()), 'original': level,
@@ -609,7 +620,8 @@ def observe_at_brightness(read, percent=50, seconds=RAMP_STEPS, sleep=time.sleep
 
     def guarded_sample():
         check()
-        if number(requested) != target or number(dev / 'actual_brightness') != actual:
+        if (not brightness_matches(number(requested), target, maximum)
+                or number(dev / 'actual_brightness') != actual):
             raise BrightnessDrift('Screen brightness changed during the fixed-brightness check.')
         return read()
 
