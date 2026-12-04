@@ -276,7 +276,9 @@ class Plugin:
       return {'supported': False, 'error': str(e)}
 
   async def start_fan_power_calibration(self, mode="speed"):
-    return fan_calibration.start(mode)
+    if mode != "speed":
+      return {"status": "error", "message": "Wattage is a readout only. Reopen PowerCell to use RPM calibration."}
+    return fan_calibration.start()
 
   async def get_fan_power_calibration_status(self):
     return fan_calibration.status()
