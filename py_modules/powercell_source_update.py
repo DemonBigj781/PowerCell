@@ -6,14 +6,11 @@ import os
 from pathlib import Path
 import re
 import shutil
-import ssl
 import stat
 import subprocess
 import tempfile
 import threading
-from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler
 
 REPOSITORY = "DemonBigj781/PowerCell"
 REPOSITORY_ID = 1483525287
@@ -29,26 +26,37 @@ HEX_SHA = re.compile(r"^[0-9a-f]{40}$")
 class UpdateError(Exception):
     pass
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise UpdateError("Unexpected GitHub redirect. No files changed.")
-
 def valid_sha(value):
     return isinstance(value,str) and HEX_SHA.fullmatch(value) is not None
 
 class GitHub:
-    def __init__(self):
-        self.opener=build_opener(HTTPSHandler(context=ssl.create_default_context()),NoRedirect())
-
     def get(self,suffix=""):
-        headers={"Accept":"application/vnd.github+json","User-Agent":"PowerCell-Decky",
-                 "X-GitHub-Api-Version":"2022-11-28"}
-        request=Request(API+suffix,headers=headers)
-        with self.opener.open(request,timeout=7) as response:
-            payload=response.read(2*1024*1024+1)
-        if len(payload)>2*1024*1024:
-            raise UpdateError("GitHub response exceeded the update size limit.")
-        return json.loads(payload)
+        # Use the host curl and trust store; do not inherit Decky's bundled
+        # library search path or run a home-directory executable as root.
+        with tempfile.TemporaryDirectory(prefix="powercell-github-") as temp:
+            data=Path(temp)/"response.json"
+            try:
+                result=subprocess.run(
+                    ["/usr/bin/curl","-q","--silent","--show-error","--proto","=https",
+                     "--connect-timeout","6","--max-time","11","--max-filesize","2097152",
+                     "--header","Accept: application/vnd.github+json",
+                     "--header","X-GitHub-Api-Version: 2022-11-28",
+                     "--user-agent","PowerCell-Decky","--output",str(data),
+                     "--write-out","%{http_code}","--",API+suffix],
+                    capture_output=True,timeout=13,text=True,
+                    env={"PATH":"/usr/bin:/bin","LC_ALL":"C"})
+            except (OSError,subprocess.SubprocessError) as e:
+                raise UpdateError("Could not run the Deck's GitHub download client.") from e
+            code=result.stdout.strip()
+            if result.returncode in (51,60,77):
+                raise UpdateError("The Deck could not validate GitHub's TLS certificate.")
+            if result.returncode:
+                raise UpdateError(f"GitHub connection failed (curl code {result.returncode}).")
+            if code!="200":
+                raise UpdateError(f"GitHub returned HTTP {code if code.isdigit() else 'unknown'}.")
+            if not data.is_file() or not 0<data.stat().st_size<=2097152:
+                raise UpdateError("GitHub response size is invalid.")
+            return json.loads(data.read_bytes())
 
     def head(self):
         meta=self.get()
@@ -141,12 +149,7 @@ def update_now():
         install(root,files,commit)
         return {"status":"updated","revision":commit[:8]}
     except UpdateError as e:
-        return {"status":"error","message":str(e)}
-    except HTTPError as e:
-        return {"status":"error","message":f"GitHub returned HTTP {e.code} while {phase}. No update installed."}
-    except URLError as e:
-        reason = "TLS certificate validation failed" if isinstance(e.reason,ssl.SSLCertVerificationError) else "Network request failed"
-        return {"status":"error","message":f"{reason} while {phase}. No update installed."}
+        return {"status":"error","message":f"{e} ({phase}.)"}
     except (OSError,ValueError,TypeError,KeyError,SyntaxError,subprocess.SubprocessError):
         return {"status":"error","message":f"PowerCell failed while {phase}."}
     finally:
