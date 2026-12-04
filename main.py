@@ -230,15 +230,9 @@ class Plugin:
       decky_plugin.logger.error(e)
 
   async def set_max_tdp(self):
-    settings = get_saved_settings()
-    max_tdp = settings.get('maxTdp')
-    if device_utils.is_steam_deck():
-      ceiling = hardware_locks.detect_hardware_limits()['tdp']['detectedMaximum']
-      if ceiling is None:
-        return False
-      max_tdp = min(max_tdp, ceiling) if isinstance(max_tdp, int) else None
-    if (max_tdp and max_tdp > 10):
-      cpu_utils.set_tdp(max_tdp)
+    # Older frontends may still call this while Decky replaces them.
+    # Never force the hardware maximum outside the saved profile.
+    return False
 
   async def ota_update(self):
     # trigger ota update

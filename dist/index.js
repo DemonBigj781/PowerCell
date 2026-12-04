@@ -160,8 +160,6 @@ var AdvancedOptionsEnum;
     AdvancedOptionsEnum["ENABLE_POWER_CONTROL"] = "enablePowercontrol";
     AdvancedOptionsEnum["ENABLE_BACKGROUND_POLLING"] = "enableBackgroundPolling";
     AdvancedOptionsEnum["ENABLE_AUTOMATIC_CPU_MANAGEMENT"] = "enableAutomaticEppManagement";
-    AdvancedOptionsEnum["MAX_TDP_ON_RESUME"] = "maxTdpOnResume";
-    AdvancedOptionsEnum["MAX_TDP_ON_GAME_PROFILE_CHANGE"] = "maxTdpOnGameProfileChange";
     AdvancedOptionsEnum["FORCE_DISABLE_TDP_ON_RESUME"] = "forceDisableTdpOnResume";
     AdvancedOptionsEnum["FORCE_DISABLE_SUSPEND_ACTIONS"] = "forceDisableSuspendActions";
     AdvancedOptionsEnum["USE_PLATFORM_PROFILE"] = "platformProfile";
@@ -240,7 +238,6 @@ var ServerAPIMethods;
     ServerAPIMethods["GET_IS_STEAM_RUNNING"] = "is_steam_running";
     ServerAPIMethods["GET_SUPPORTS_CUSTOM_AC_POWER_MANAGEMENT"] = "supports_custom_ac_power_management";
     ServerAPIMethods["GET_CURRENT_AC_POWER_STATUS"] = "get_ac_power_status";
-    ServerAPIMethods["SET_MAX_TDP"] = "set_max_tdp";
     ServerAPIMethods["GET_LATEST_VERSION_NUM"] = "get_latest_version_num";
     ServerAPIMethods["RESET_SETTINGS"] = "reset_settings";
     ServerAPIMethods["CHECK_RYZENADJ_COALL"] = "check_ryzenadj_coall";
@@ -257,7 +254,6 @@ const onResume$1 = callable(ServerAPIMethods.ON_RESUME);
 const setPollTdp = ({ currentGameId }) => {
     return call(ServerAPIMethods.POLL_TDP, currentGameId);
 };
-const setMaxTdp = callable(ServerAPIMethods.SET_MAX_TDP);
 callable(ServerAPIMethods.GET_IS_STEAM_RUNNING);
 const logInfo = ({ info }) => {
     if (info instanceof Error) {
@@ -19187,13 +19183,6 @@ function handleAdvancedOptionsEdgeCases(state, statePath, value) {
                 lodashExports.set(state, `advanced.${AdvancedOptionsEnum.USE_PLATFORM_PROFILE}`, false);
             }
         }
-        if (statePath === AdvancedOptionsEnum.FORCE_DISABLE_TDP_ON_RESUME &&
-            value === true) {
-            lodashExports.set(state, `advanced.${AdvancedOptionsEnum.MAX_TDP_ON_RESUME}`, false);
-        }
-        if (statePath === AdvancedOptionsEnum.MAX_TDP_ON_RESUME && value === true) {
-            lodashExports.set(state, `advanced.${AdvancedOptionsEnum.FORCE_DISABLE_TDP_ON_RESUME}`, false);
-        }
     }
     catch (err) {
         logInfo({ info: err });
@@ -19450,18 +19439,16 @@ function getResumeObservable() {
 
 let currentGameInfoListenerIntervalId;
 let previousIsAcPower;
-let tempMaxTdpTimeoutId;
 const currentGameInfoListener = () => {
     currentGameInfoListenerIntervalId = window.setInterval(() => {
         const results = extractCurrentGameInfo();
         const { settings } = store.getState();
-        const { isAcPower, advanced } = settings;
+        const { isAcPower } = settings;
         const compareId = isAcPower
             ? `${results.id}-ac-power`
             : results.id;
         if (settings.currentGameId !== compareId ||
             isAcPower !== previousIsAcPower) {
-            handleTempMaxTdpProfile(compareId, advanced);
             previousIsAcPower = isAcPower;
             // new currentGameId, dispatch to the store
             store.dispatch(setCurrentGameInfo(results));
@@ -19473,23 +19460,6 @@ const currentGameInfoListener = () => {
         }
     };
 };
-function handleTempMaxTdpProfile(compareId, advanced) {
-    if (tempMaxTdpTimeoutId !== undefined) {
-        clearTimeout(tempMaxTdpTimeoutId);
-        tempMaxTdpTimeoutId = undefined;
-    }
-    const tempMaxTdpProfileDuration = advanced[AdvancedOptionsEnum.MAX_TDP_ON_GAME_PROFILE_CHANGE];
-    if (tempMaxTdpProfileDuration > 0 && !compareId.includes("default")) {
-        tempMaxTdpTimeoutId = window.setTimeout(() => {
-            clearPollingInterval();
-            setMaxTdp();
-            tempMaxTdpTimeoutId = window.setTimeout(() => {
-                setPollTdp({ currentGameId: compareId });
-                setPolling();
-            }, tempMaxTdpProfileDuration * 1000);
-        }, 500);
-    }
-}
 const onSuspend = () => {
     const state = store.getState();
     const { advancedState } = getAdvancedOptionsInfoSelector(state);
@@ -19542,36 +19512,15 @@ const onResume = async () => {
     catch (e) {
         logInfo({ info: `backend onResume error: ${e}` });
     }
-    setTimeout(() => {
-        const state = store.getState();
-        const { advancedState } = getAdvancedOptionsInfoSelector(state);
-        if (advancedState[AdvancedOptionsEnum.FORCE_DISABLE_TDP_ON_RESUME]) {
-            return;
-        }
-        if (advancedState[AdvancedOptionsEnum.MAX_TDP_ON_RESUME]) {
-            clearPollingInterval();
-            setMaxTdp();
-        }
-        else {
+    const restoreProfile = () => {
+        const { advancedState } = getAdvancedOptionsInfoSelector(store.getState());
+        if (!advancedState[AdvancedOptionsEnum.FORCE_DISABLE_TDP_ON_RESUME]) {
             store.dispatch(resumeAction());
         }
-    }, 3500);
-    const state = store.getState();
-    const { advancedState } = getAdvancedOptionsInfoSelector(state);
-    if (advancedState[AdvancedOptionsEnum.FORCE_DISABLE_TDP_ON_RESUME]) {
-        return;
-    }
-    let t = 10000;
-    if (advancedState[AdvancedOptionsEnum.MAX_TDP_ON_RESUME]) {
-        t = 15000;
-    }
-    // sets TDP, etc, to default expected values
-    setTimeout(() => {
-        if (advancedState[AdvancedOptionsEnum.MAX_TDP_ON_RESUME]) {
-            setPolling();
-        }
-        store.dispatch(resumeAction());
-    }, t);
+    };
+    // Restore the saved profile after wake and once more after Steam settles.
+    setTimeout(restoreProfile, 3500);
+    setTimeout(restoreProfile, 10000);
 };
 const resumeFromSuspendEventListener = () => {
     try {
@@ -20513,16 +20462,12 @@ var ja = {
 	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME_DESC: "スリープモードからのレジューム時にTDP自動設定などを無効化",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "すべてのサスペンドアクションを強制無効化",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "デバイスをスリープモードにする際のサスペンド関連の変更をすべて無効化",
-	ADVANCED_MAX_TDP_ON_RESUME: "レジューム時の最大TDP",
-	ADVANCED_MAX_TDP_ON_RESUME_DESC: "スリープモードから復帰する際、X秒間一時的にTDPを最大値に設定します",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT: "APU Slow Limitを有効化",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT_DESC: "ryzenadjの--apu-slow-limit値を有効化",
 	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT: "(実験的) ryzenadj経由のアンダーボルトを有効化",
 	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT_DESC: "ryzenadjの--set-coall値を有効化",
 	ADVANCED_RYZENADJ_UNDERVOLT: "Ryzenadj アンダーボルト",
 	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "警告、注意して使用してください。ryzenadj --set-coallフラグ値",
-	ADVANCED_TEMP_MAX_TDP_PROFILE: "一時的な最大TDPプロファイル",
-	ADVANCED_TEMP_MAX_TDP_PROFILE_DESC: "ゲーム起動時にX秒間一時的にTDPを最大値に設定します",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "LenovoカスタムTDPモード",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "TDP制御にWMIを使用",
 	ADVANCED_FORCE_OVERRIDE_MAX_TDP: "(危険) 最大TDP制限を強制オーバーライド",
@@ -20608,16 +20553,12 @@ var ko = {
 	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME_DESC: "절전 모드 해제 시 TDP 자동 설정 등을 비활성화",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "모든 절전 모드 작업 강제 비활성화",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "장치를 절전 모드로 전환할 때 절전 모드 관련 변경 등을 모두 비활성화",
-	ADVANCED_MAX_TDP_ON_RESUME: "절전 모드 해제 시 최대 TDP",
-	ADVANCED_MAX_TDP_ON_RESUME_DESC: "절전 모드에서 해제할 때 X초 동안 일시적으로 TDP를 최대값으로 설정합니다.",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT: "APU Slow Limit 활성화",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT_DESC: "ryzenadj의 --apu-slow-limit 값 활성화",
 	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT: "(실험적) ryzenadj를 통한 언더볼팅 활성화",
 	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT_DESC: "ryzenadj의 --set-coall 값 활성화",
 	ADVANCED_RYZENADJ_UNDERVOLT: "Ryzenadj 언더볼트",
 	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "경고, 주의해서 사용하세요. ryzenadj --set-coall 플래그 값",
-	ADVANCED_TEMP_MAX_TDP_PROFILE: "임시 최대 TDP 프로필",
-	ADVANCED_TEMP_MAX_TDP_PROFILE_DESC: "게임을 시작할 때 X초 동안 일시적으로 TDP를 최대값으로 설정합니다.",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "레노버 커스텀 TDP 모드",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "TDP 제어에 WMI 사용",
 	ADVANCED_FORCE_OVERRIDE_MAX_TDP: "(위험) 최대 TDP 제한 강제 오버라이드",
@@ -20731,16 +20672,12 @@ var template = {
 	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME_DESC: "Disable automatic TDP setting on resume from sleep",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "Force Disable All Suspend Actions",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "Disable all suspend-related changes when putting device to sleep",
-	ADVANCED_MAX_TDP_ON_RESUME: "Max TDP on Resume",
-	ADVANCED_MAX_TDP_ON_RESUME_DESC: "Temporarily set TDP to maximum for X seconds when resuming from sleep",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT: "Enable APU Slow Limit",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT_DESC: "Enable ryzenadj --apu-slow-limit value",
 	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT: "(Experimental) Enable ryzenadj Undervolting",
 	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT_DESC: "Enable ryzenadj --set-coall value",
 	ADVANCED_RYZENADJ_UNDERVOLT: "Ryzenadj Undervolt",
 	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "Warning, use with caution. ryzenadj --set-coall flag value",
-	ADVANCED_TEMP_MAX_TDP_PROFILE: "Temporary Max TDP Profile",
-	ADVANCED_TEMP_MAX_TDP_PROFILE_DESC: "Temporarily set TDP to maximum for X seconds when launching a game",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "Lenovo Custom TDP Mode",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "Use WMI for TDP control",
 	ADVANCED_FORCE_OVERRIDE_MAX_TDP: "(Danger) Force Override Max TDP Limit",
@@ -20826,16 +20763,12 @@ var zh = {
 	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME_DESC: "从睡眠恢复时禁用自动 TDP 设置",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "强制禁用所有睡眠动作",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "设备进入睡眠时禁用所有相关设置变更",
-	ADVANCED_MAX_TDP_ON_RESUME: "唤醒时最高 TDP",
-	ADVANCED_MAX_TDP_ON_RESUME_DESC: "从睡眠恢复时，临时将 TDP 提升到最高并持续 X 秒",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT: "启用 APU Slow Limit",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT_DESC: "启用 ryzenadj --apu-slow-limit 参数",
 	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT: "(实验性) 启用 ryzenadj 降压",
 	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT_DESC: "启用 ryzenadj --set-coall 参数",
 	ADVANCED_RYZENADJ_UNDERVOLT: "Ryzenadj 降压",
 	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "警告：请谨慎使用。对应 ryzenadj --set-coall 参数值",
-	ADVANCED_TEMP_MAX_TDP_PROFILE: "临时最高 TDP 档案",
-	ADVANCED_TEMP_MAX_TDP_PROFILE_DESC: "启动游戏时，临时将 TDP 提升到最高并持续 X 秒",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "联想自定义 TDP 模式",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "使用 WMI 控制 TDP",
 	ADVANCED_FORCE_OVERRIDE_MAX_TDP: "(危险) 强制覆盖最高 TDP 限制",

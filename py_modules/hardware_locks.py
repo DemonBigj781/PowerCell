@@ -171,6 +171,8 @@ def normalize_hardware_locks(raw_locks, detected_limits=None):
 def migrate_legacy_advanced(advanced, detected_limits=None):
   original = deepcopy(advanced) if isinstance(advanced, dict) else {}
   migrated = deepcopy(original)
+  migrated.pop('maxTdpOnResume', None)
+  migrated.pop('maxTdpOnGameProfileChange', None)
   migrated.pop('maxTdpOnAcPower', None)  # Use the saved AC profile, not the maximum.
   migrated.pop('acPowerProfiles', None)  # AC profiles are automatic.
   migrated.pop('enableTdpControl', None)  # Absence enables TDP in the existing backend.
@@ -183,7 +185,8 @@ def migrate_legacy_advanced(advanced, detected_limits=None):
 
 def visible_advanced_options(options):
   result = []
-  retired = {'enableTdpControl', 'acPowerProfiles', 'maxTdpOnAcPower'}
+  retired = {'enableTdpControl', 'acPowerProfiles', 'maxTdpOnAcPower',
+             'maxTdpOnResume', 'maxTdpOnGameProfileChange'}
   for option in options:
     if option.get('statePath') in retired:
       continue
