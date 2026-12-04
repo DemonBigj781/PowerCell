@@ -21183,6 +21183,23 @@ const UsbCContractLimit = () => {
         window.SP_REACT.createElement(DeckyField, { label: "USB-C Contract (limit)", bottomSeparator: "none" },
             Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable"));
 };
+const FanObservationStatus = () => {
+    const [status, setStatus] = SP_REACT.useState(null);
+    SP_REACT.useEffect(() => {
+        let mounted = true;
+        const refresh = () => getFanCalibrationStatus().then(next => {
+            if (mounted) setStatus(next);
+        }).catch(() => {});
+        refresh();
+        const timer = window.setInterval(refresh, 2500);
+        return () => { mounted = false; window.clearInterval(timer); };
+    }, []);
+    const message = status?.status === "complete" ? "Saved"
+        : status?.status === "running" ? "Observing fan and battery power…"
+        : status?.message || "No estimate available";
+    return window.SP_REACT.createElement(DeckyRow, null,
+        window.SP_REACT.createElement(DeckyField, { label: "Fan Calibration", bottomSeparator: "none" }, message));
+};
 const OtaUpdates = () => {
     const [latestVersionNum, setLatestVersionNum] = SP_REACT.useState("");
     const [fanSupply, setFanSupply] = SP_REACT.useState(null);
@@ -21228,6 +21245,7 @@ const OtaUpdates = () => {
                     Number.isFinite(fanSupply?.volts) ? `${fanSupply.volts.toFixed(2)} V` : "Unknown")),
             window.SP_REACT.createElement(HardwareLimits, null),
             window.SP_REACT.createElement(UsbCContractLimit, null),
+            window.SP_REACT.createElement(FanObservationStatus, null),
             Boolean(scalingDriver) && (window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_SCALING_DRIVER', 'Scaling Driver'), bottomSeparator: "none" }, scalingDriver))),
             window.SP_REACT.createElement(DeckyRow, null,

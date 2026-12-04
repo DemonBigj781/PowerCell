@@ -15,6 +15,7 @@ STOCK = 'jupiter-fan-control.service'
 UNIT = 'powercell-fan-calibration.service'
 STATE = Path('/run/powercell-fan-calibration/state.json')
 GENERATION = os.environ.get('POWERCELL_FAN_GENERATION')
+ARMED_FOR_REBOOT = False
 SYSTEMCTL = '/usr/bin/systemctl'
 APU_MATCH_TOLERANCE_W = .5
 MIN_STEP_SAMPLES = 4
@@ -248,19 +249,21 @@ def lifecycle(prior, previous_boot, boot):
 
 
 def prepare_startup(prior):
-    global GENERATION
+    global GENERATION, ARMED_FOR_REBOOT
     boot = current_boot()
     marker = boot_marker()
     state = lifecycle(prior, read_state(marker).get('bootId'), boot)
     marker.parent.mkdir(parents=True, exist_ok=True)
     write_state(marker, {'bootId': boot})
     GENERATION = state['token']
-    return state, state['armedBoot'] != boot
+    ARMED_FOR_REBOOT = state['armedBoot'] == boot
+    return state, not ARMED_FOR_REBOOT
 
 
 def forget_calibration():
-    global GENERATION
+    global GENERATION, ARMED_FOR_REBOOT
     GENERATION = None
+    ARMED_FOR_REBOOT = True
     marker = boot_marker()
     marker.parent.mkdir(parents=True, exist_ok=True)
     write_state(marker, {'bootId': current_boot()})
@@ -276,7 +279,18 @@ def matching_record():
 
 
 def status():
-    return matching_record() or {'status': 'idle'}
+    record = matching_record()
+    if record:
+        return record
+    if ARMED_FOR_REBOOT:
+        return {'status': 'waiting', 'message': 'Reboot the device to arm the one-time observation.'}
+    if GENERATION:
+        try:
+            if not on_battery():
+                return {'status': 'waiting', 'message': 'Waiting for the Deck to run on battery.'}
+        except (OSError, ValueError):
+            return {'status': 'waiting', 'message': 'Waiting for battery readings.'}
+    return {'status': 'idle'}
 
 
 def saved_curve():
@@ -336,11 +350,11 @@ def start():
 async def observe_at_startup():
     # Before the panel is opened, start one observation per boot once the
     # stock controller and battery readings are available. Never delay login.
-    for _ in range(12):
+    while GENERATION and not ARMED_FOR_REBOOT:
         result = await asyncio.to_thread(start)
         if result['status'] != 'waiting':
             return
-        await asyncio.sleep(10)
+        await asyncio.sleep(15)
 
 def main():
     def interrupted(*_):
