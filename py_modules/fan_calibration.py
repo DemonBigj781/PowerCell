@@ -8,12 +8,14 @@ import uuid
 from pathlib import Path
 import signal
 import statistics
+import sys
 import subprocess
 import time
 
 STOCK = 'jupiter-fan-control.service'
 UNIT = 'powercell-fan-calibration.service'
 STATE = Path('/run/powercell-fan-calibration/state.json')
+BRIGHTNESS_STATE = STATE.with_name('brightness-restore.json')
 GENERATION = os.environ.get('POWERCELL_FAN_GENERATION')
 ARMED_FOR_REBOOT = False
 SYSTEMCTL = '/usr/bin/systemctl'
@@ -349,6 +351,62 @@ def estimate_model_at_rpm(rpm):
             return round(extra * (rpm / hi)**3 / (1 - (lo / hi)**3), 2)
     return None
 
+def backlight_device():
+    paths = [p for p in Path('/sys/class/backlight').glob('amdgpu_bl*')
+             if (p / 'actual_brightness').is_file() and (p / 'brightness').is_file()]
+    if len(paths) != 1:
+        raise CalibrationError('Could not identify a single built-in backlight.')
+    return paths[0]
+
+
+def restore_brightness():
+    record = read_state(BRIGHTNESS_STATE)
+    if not record:
+        return
+    dev = backlight_device()
+    original, target = record.get('original'), record.get('target')
+    maximum = number(dev / 'max_brightness')
+    if (str(dev.resolve()) != record.get('device') or type(original) is not int
+            or not 0 <= original <= maximum or target != (maximum + 1) // 2):
+        raise CalibrationError('The original screen brightness could not be verified.')
+    requested = dev / 'brightness'
+    # A user or desktop change wins; never overwrite a new request.
+    if number(requested) == target and original != target:
+        requested.write_text(str(original))
+        if number(requested) != original:
+            raise CalibrationError('The original screen brightness did not restore.')
+    BRIGHTNESS_STATE.unlink()
+
+
+def fixed_brightness_observation(read, sleep=time.sleep, monotonic=time.monotonic):
+    if not on_battery():
+        raise CalibrationError('The 50% screen check requires battery power.')
+    if BRIGHTNESS_STATE.exists():
+        restore_brightness()
+    dev = backlight_device()
+    requested = dev / 'brightness'
+    maximum, original = number(dev / 'max_brightness'), number(requested)
+    if not 0 <= original <= maximum or maximum < 2:
+        raise CalibrationError('The backlight did not report a usable brightness range.')
+    target = (maximum + 1) // 2
+    try:
+        if original != target:
+            write_state(BRIGHTNESS_STATE, {'device': str(dev.resolve()), 'original': original, 'target': target})
+            if number(requested) != original:
+                BRIGHTNESS_STATE.unlink()
+                raise CalibrationError('The screen brightness changed before the check.')
+            requested.write_text(str(target))
+        sleep(1.1)  # Let the display and cached ACPI battery draw settle.
+        actual = number(dev / 'actual_brightness')
+        def guarded_sample():
+            if number(requested) != target or number(dev / 'actual_brightness') != actual:
+                raise CalibrationError('Screen brightness changed during the 50% check.')
+            return read()
+        return estimate(observe(guarded_sample, sleep, monotonic))
+    finally:
+        restore_brightness()
+
+
 def start():
     try:
         if active(UNIT):
@@ -359,9 +417,10 @@ def start():
         if not on_battery() or not active(STOCK):
             return {'status': 'waiting'}
         subprocess.run(['/usr/bin/systemd-run','--quiet','--collect','--unit='+UNIT,
-                        '--property=RuntimeMaxSec=45s','--property=TimeoutStopSec=5s',
+                        '--property=RuntimeMaxSec=55s','--property=TimeoutStopSec=5s',
                         '--property=RuntimeDirectory=powercell-fan-calibration',
                         '--property=RuntimeDirectoryPreserve=yes',
+                        '--property=ExecStopPost=/usr/bin/python3 -I -B ' + json.dumps(str(Path(__file__).resolve())) + ' --restore-brightness',
                         '--setenv=DECKY_PLUGIN_SETTINGS_DIR=' + os.environ['DECKY_PLUGIN_SETTINGS_DIR'],
                         '--setenv=POWERCELL_FAN_GENERATION=' + GENERATION,
                         '/usr/bin/python3','-I','-B',str(Path(__file__).resolve())],
@@ -398,22 +457,35 @@ def main():
             activity = storage_load(last_ticks, ticks, now-last_time) if last_time is not None else None
             last_ticks, last_time = ticks, now
             return (*sample, activity)
-        last_error = None
+        last_error, passive = None, None
         points = []
         for _ in range(3):
-            steps = observe(sample_phase)
-            points.extend(steps)
+            points.extend(observe(sample_phase))
             try:
-                result = estimate(points)
+                passive = estimate(points)
+                break
             except CalibrationError as e:
                 last_error = e
-                continue
-            write_state(curve_path(), {'status': 'complete', 'generation': GENERATION, **result})
-            return
-        raise last_error
+        screen_result = None
+        screen_error = None
+        try:
+            screen_result = fixed_brightness_observation(sample_phase)
+        except (CalibrationError, OSError, ValueError) as e:
+            if BRIGHTNESS_STATE.exists():
+                raise  # The stop hook retries, and we must not report success.
+            screen_error = str(e)
+        result = screen_result or passive
+        if result is None:
+            raise CalibrationError(screen_error or str(last_error) or 'No usable fan estimate.')
+        write_state(curve_path(), {'status': 'complete', 'generation': GENERATION, **result,
+                    'screenCheck': 'complete' if screen_result else 'unavailable',
+                    'screenCheckMessage': screen_error})
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
         write_state(curve_path(), {'status': 'error', 'generation': GENERATION, 'message':
                     str(e) if isinstance(e, CalibrationError) else 'Fan observation stopped; no estimate saved.'})
 
 if __name__ == '__main__':
-    main()
+    if sys.argv[1:] == ['--restore-brightness']:
+        restore_brightness()
+    else:
+        main()
