@@ -250,12 +250,8 @@ class Plugin:
       decky_plugin.logger.error(e)
 
   async def check_ryzenadj_coall(self):
-    try:
-      with plugin_timeout.time_limit(15):
-        migrations.check_ryzenadj_coall_support(force_check=True)
-        return plugin_update.restart_decky_loader()
-    except Exception as e:
-      decky_plugin.logger.error(e)
+    # Retired: stale panels must not probe voltages or restart Decky.
+    return False
 
   async def supports_custom_ac_power_management(self):
     return ac_power.supports_custom_ac_power_management()
@@ -309,9 +305,8 @@ class Plugin:
   # Asyncio-compatible long-running code, executed in a task when the plugin is loaded
   async def _main(self):
     decky_plugin.logger.info("PowerCell Starting")
-    powertools_backend.start_backend()
     migrations.migrate_hardware_locks()
-    migrations.check_ryzenadj_coall_support()
+    powertools_backend.start_backend()
     if charge_limit.supports_charge_limit():
       charge_limit.initialize_charge_limit()
 

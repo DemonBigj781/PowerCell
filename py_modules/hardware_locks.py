@@ -171,6 +171,9 @@ def normalize_hardware_locks(raw_locks, detected_limits=None):
 def migrate_legacy_advanced(advanced, detected_limits=None):
   original = deepcopy(advanced) if isinstance(advanced, dict) else {}
   migrated = deepcopy(original)
+  for key in ('forceDisableSuspendActions', 'enableApuSlowLimit',
+              'enableRyzenadjUndervolt', 'ryzenadjUndervolt'):
+    migrated.pop(key, None)
   migrated.pop('enableMaxTdpOverride', None)
   migrated.pop('forceDisableTdpOnResume', None)
   migrated.pop('maxTdpOnResume', None)
@@ -189,7 +192,8 @@ def visible_advanced_options(options):
   result = []
   retired = {'enableTdpControl', 'acPowerProfiles', 'maxTdpOnAcPower',
              'maxTdpOnResume', 'maxTdpOnGameProfileChange', 'forceDisableTdpOnResume',
-             'enableMaxTdpOverride'}
+             'enableMaxTdpOverride', 'forceDisableSuspendActions', 'enableApuSlowLimit',
+             'enableRyzenadjUndervolt', 'ryzenadjUndervolt'}
   for option in options:
     if option.get('statePath') in retired:
       continue

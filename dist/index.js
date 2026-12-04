@@ -154,13 +154,9 @@ var Devices;
 var AdvancedOptionsEnum;
 (function (AdvancedOptionsEnum) {
     AdvancedOptionsEnum["ENABLE_GPU_CONTROL"] = "enableGpuControl";
-    AdvancedOptionsEnum["ENABLE_APU_SLOW_LIMIT"] = "enableApuSlowLimit";
-    AdvancedOptionsEnum["ENABLE_RYZENADJ_UNDERVOLT"] = "enableRyzenadjUndervolt";
-    AdvancedOptionsEnum["RYZENADJ_UNDERVOLT"] = "ryzenadjUndervolt";
     AdvancedOptionsEnum["ENABLE_POWER_CONTROL"] = "enablePowercontrol";
     AdvancedOptionsEnum["ENABLE_BACKGROUND_POLLING"] = "enableBackgroundPolling";
     AdvancedOptionsEnum["ENABLE_AUTOMATIC_CPU_MANAGEMENT"] = "enableAutomaticEppManagement";
-    AdvancedOptionsEnum["FORCE_DISABLE_SUSPEND_ACTIONS"] = "forceDisableSuspendActions";
     AdvancedOptionsEnum["USE_PLATFORM_PROFILE"] = "platformProfile";
     AdvancedOptionsEnum["ENABLE_CHARGE_LIMIT"] = "enableChargeLimit";
     AdvancedOptionsEnum["CHARGE_LIMIT"] = "chargeLimit";
@@ -192,11 +188,7 @@ var HardwareLockPaths;
 })(HardwareLockPaths || (HardwareLockPaths = {}));
 const DesktopAdvancedOptions = [
     AdvancedOptionsEnum.ENABLE_GPU_CONTROL,
-    AdvancedOptionsEnum.ENABLE_APU_SLOW_LIMIT,
     AdvancedOptionsEnum.ENABLE_POWER_CONTROL,
-    AdvancedOptionsEnum.ENABLE_RYZENADJ_UNDERVOLT,
-    AdvancedOptionsEnum.RYZENADJ_UNDERVOLT,
-    AdvancedOptionsEnum.FORCE_DISABLE_SUSPEND_ACTIONS,
     AdvancedOptionsEnum.ENABLE_BACKGROUND_POLLING,
     AdvancedOptionsEnum.ENABLE_AUTOMATIC_CPU_MANAGEMENT,
     AdvancedOptionsEnum.CHARGE_LIMIT,
@@ -237,7 +229,6 @@ var ServerAPIMethods;
     ServerAPIMethods["GET_CURRENT_AC_POWER_STATUS"] = "get_ac_power_status";
     ServerAPIMethods["GET_LATEST_VERSION_NUM"] = "get_latest_version_num";
     ServerAPIMethods["RESET_SETTINGS"] = "reset_settings";
-    ServerAPIMethods["CHECK_RYZENADJ_COALL"] = "check_ryzenadj_coall";
     ServerAPIMethods["GET_CPU_CLOCK_INFO"] = "get_cpu_clock_info";
     ServerAPIMethods["SET_CPU_CLOCK_LIMITS"] = "set_cpu_clock_limits";
     ServerAPIMethods["GET_PERFORMANCE_SNAPSHOT"] = "get_performance_snapshot";
@@ -265,7 +256,6 @@ const saveTdpProfiles = ({ tdpProfiles, currentGameId, advanced, }) => {
 const getLatestVersionNum = callable(ServerAPIMethods.GET_LATEST_VERSION_NUM);
 const otaUpdate = callable(ServerAPIMethods.OTA_UPDATE);
 const resetSettings = callable(ServerAPIMethods.RESET_SETTINGS);
-const checkRyzenadjCoall = callable(ServerAPIMethods.CHECK_RYZENADJ_COALL);
 const getPowerControlInfo = callable(ServerAPIMethods.GET_POWER_CONTROL_INFO);
 const getSupportsCustomAcPower = callable(ServerAPIMethods.GET_SUPPORTS_CUSTOM_AC_POWER_MANAGEMENT);
 const getCurrentAcPowerStatus = callable(ServerAPIMethods.GET_CURRENT_AC_POWER_STATUS);
@@ -19457,13 +19447,7 @@ const currentGameInfoListener = () => {
         }
     };
 };
-const onSuspend = () => {
-    const state = store.getState();
-    const { advancedState } = getAdvancedOptionsInfoSelector(state);
-    if (!advancedState[AdvancedOptionsEnum.FORCE_DISABLE_SUSPEND_ACTIONS]) {
-        store.dispatch(suspendAction());
-    }
-};
+const onSuspend = () => store.dispatch(suspendAction());
 const suspendEventListener = () => {
     try {
         if (typeof SteamClient.System.RegisterForOnSuspendRequest === "function") {
@@ -20418,9 +20402,6 @@ var ja = {
 	SYSTEM_INFO_UPDATING: "アップデート中...",
 	SYSTEM_INFO_UPDATE_TO: "バージョンへアップデート:",
 	SYSTEM_INFO_REINSTALL: "プラグインを再インストール",
-	SYSTEM_INFO_DETECT_AMD_UNDERVOLT: "AMDアンダーボルトを検出",
-	SYSTEM_INFO_DETECT_AMD_UNDERVOLT_DESC: "デバイスがryzenadjベースのCPUアンダーボルティングをサポートしているか確認します。サポートしている場合、詳細オプションにトグルが表示されます。Steamが再起動されます。",
-	SYSTEM_INFO_CHECK_AMD_UNDERVOLT: "AMDアンダーボルトを確認",
 	TDP_SLIDER_LABEL: "TDP（ワット）",
 	GPU_UNSUPPORTED: "このデバイスではサポートされていません。",
 	GPU_FIXED_FREQUENCY: "周波数",
@@ -20450,14 +20431,6 @@ var ja = {
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "最大バッテリー制限を設定",
 	ADVANCED_ENABLE_BACKGROUND_POLLING: "バックグラウンドポーリングを有効化",
 	ADVANCED_ENABLE_BACKGROUND_POLLING_DESC: "ポーリングは数秒ごとにTDPを設定します",
-	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "すべてのサスペンドアクションを強制無効化",
-	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "デバイスをスリープモードにする際のサスペンド関連の変更をすべて無効化",
-	ADVANCED_ENABLE_APU_SLOW_LIMIT: "APU Slow Limitを有効化",
-	ADVANCED_ENABLE_APU_SLOW_LIMIT_DESC: "ryzenadjの--apu-slow-limit値を有効化",
-	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT: "(実験的) ryzenadj経由のアンダーボルトを有効化",
-	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT_DESC: "ryzenadjの--set-coall値を有効化",
-	ADVANCED_RYZENADJ_UNDERVOLT: "Ryzenadj アンダーボルト",
-	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "警告、注意して使用してください。ryzenadj --set-coallフラグ値",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "LenovoカスタムTDPモード",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "TDP制御にWMIを使用",
 	HARDWARE_LOCKS_TITLE: "ハードウェア制限",
@@ -20505,9 +20478,6 @@ var ko = {
 	SYSTEM_INFO_UPDATING: "업데이트 중...",
 	SYSTEM_INFO_UPDATE_TO: "업데이트:",
 	SYSTEM_INFO_REINSTALL: "플러그인 재설치",
-	SYSTEM_INFO_DETECT_AMD_UNDERVOLT: "AMD 언더볼트 감지",
-	SYSTEM_INFO_DETECT_AMD_UNDERVOLT_DESC: "장치가 ryzenadj 기반 CPU 언더볼팅을 지원하는지 확인합니다. 지원하는 경우 고급 옵션에 토글이 나타납니다. Steam이 재시작됩니다.",
-	SYSTEM_INFO_CHECK_AMD_UNDERVOLT: "AMD 언더볼트 확인",
 	TDP_SLIDER_LABEL: "TDP (와트)",
 	GPU_UNSUPPORTED: "이 장치에서는 지원되지 않습니다.",
 	GPU_FIXED_FREQUENCY: "주파수",
@@ -20537,14 +20507,6 @@ var ko = {
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "최대 배터리 제한 설정",
 	ADVANCED_ENABLE_BACKGROUND_POLLING: "백그라운드 폴링 활성화",
 	ADVANCED_ENABLE_BACKGROUND_POLLING_DESC: "폴링은 몇 초마다 TDP를 설정합니다",
-	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "모든 절전 모드 작업 강제 비활성화",
-	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "장치를 절전 모드로 전환할 때 절전 모드 관련 변경 등을 모두 비활성화",
-	ADVANCED_ENABLE_APU_SLOW_LIMIT: "APU Slow Limit 활성화",
-	ADVANCED_ENABLE_APU_SLOW_LIMIT_DESC: "ryzenadj의 --apu-slow-limit 값 활성화",
-	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT: "(실험적) ryzenadj를 통한 언더볼팅 활성화",
-	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT_DESC: "ryzenadj의 --set-coall 값 활성화",
-	ADVANCED_RYZENADJ_UNDERVOLT: "Ryzenadj 언더볼트",
-	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "경고, 주의해서 사용하세요. ryzenadj --set-coall 플래그 값",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "레노버 커스텀 TDP 모드",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "TDP 제어에 WMI 사용",
 	HARDWARE_LOCKS_TITLE: "하드웨어 제한",
@@ -20620,9 +20582,6 @@ var template = {
 	SYSTEM_INFO_UPDATING: "Updating...",
 	SYSTEM_INFO_UPDATE_TO: "Update to",
 	SYSTEM_INFO_REINSTALL: "Reinstall Plugin",
-	SYSTEM_INFO_DETECT_AMD_UNDERVOLT: "Detect AMD undervolt",
-	SYSTEM_INFO_DETECT_AMD_UNDERVOLT_DESC: "Check if your device supports ryzenadj-based CPU undervolting. If it does, you should see a toggle appear in the advanced options. This will reboot Steam.",
-	SYSTEM_INFO_CHECK_AMD_UNDERVOLT: "Check AMD undervolt",
 	TDP_SLIDER_LABEL: "TDP (Watts)",
 	GPU_UNSUPPORTED: "Unsupported on this device.",
 	GPU_FIXED_FREQUENCY: "Frequency",
@@ -20652,14 +20611,6 @@ var template = {
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "Set maximum battery limit",
 	ADVANCED_ENABLE_BACKGROUND_POLLING: "Enable Background Polling",
 	ADVANCED_ENABLE_BACKGROUND_POLLING_DESC: "Polling sets TDP every few seconds",
-	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "Force Disable All Suspend Actions",
-	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "Disable all suspend-related changes when putting device to sleep",
-	ADVANCED_ENABLE_APU_SLOW_LIMIT: "Enable APU Slow Limit",
-	ADVANCED_ENABLE_APU_SLOW_LIMIT_DESC: "Enable ryzenadj --apu-slow-limit value",
-	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT: "(Experimental) Enable ryzenadj Undervolting",
-	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT_DESC: "Enable ryzenadj --set-coall value",
-	ADVANCED_RYZENADJ_UNDERVOLT: "Ryzenadj Undervolt",
-	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "Warning, use with caution. ryzenadj --set-coall flag value",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "Lenovo Custom TDP Mode",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "Use WMI for TDP control",
 	HARDWARE_LOCKS_TITLE: "Hardware Locks",
@@ -20707,9 +20658,6 @@ var zh = {
 	SYSTEM_INFO_UPDATING: "正在更新...",
 	SYSTEM_INFO_UPDATE_TO: "更新到",
 	SYSTEM_INFO_REINSTALL: "重新安装插件",
-	SYSTEM_INFO_DETECT_AMD_UNDERVOLT: "检测 AMD 降压支持",
-	SYSTEM_INFO_DETECT_AMD_UNDERVOLT_DESC: "检查设备是否支持基于 ryzenadj 的 CPU 降压。若支持，高级选项中会出现对应开关。此操作会重启 Steam。",
-	SYSTEM_INFO_CHECK_AMD_UNDERVOLT: "检查 AMD 降压",
 	TDP_SLIDER_LABEL: "TDP (W)",
 	GPU_UNSUPPORTED: "当前设备不支持。",
 	GPU_FIXED_FREQUENCY: "频率",
@@ -20739,14 +20687,6 @@ var zh = {
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "设置电池最大充电上限",
 	ADVANCED_ENABLE_BACKGROUND_POLLING: "启用后台轮询",
 	ADVANCED_ENABLE_BACKGROUND_POLLING_DESC: "后台轮询会每隔几秒设置一次 TDP",
-	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "强制禁用所有睡眠动作",
-	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "设备进入睡眠时禁用所有相关设置变更",
-	ADVANCED_ENABLE_APU_SLOW_LIMIT: "启用 APU Slow Limit",
-	ADVANCED_ENABLE_APU_SLOW_LIMIT_DESC: "启用 ryzenadj --apu-slow-limit 参数",
-	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT: "(实验性) 启用 ryzenadj 降压",
-	ADVANCED_ENABLE_RYZENADJ_UNDERVOLT_DESC: "启用 ryzenadj --set-coall 参数",
-	ADVANCED_RYZENADJ_UNDERVOLT: "Ryzenadj 降压",
-	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "警告：请谨慎使用。对应 ryzenadj --set-coall 参数值",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "联想自定义 TDP 模式",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "使用 WMI 控制 TDP",
 	HARDWARE_LOCKS_TITLE: "硬件限制",
@@ -21262,12 +21202,10 @@ const OtaUpdates = () => {
     const [latestVersionNum, setLatestVersionNum] = SP_REACT.useState("");
     const [updateInProgress, setUpdateInProgress] = SP_REACT.useState(false);
     const [resetSettingsInProgress, setResetSettingsInProgress] = SP_REACT.useState(false);
-    const [checkAmdUndervolt, setCheckAmdUndervolt] = SP_REACT.useState(false);
     const installedVersionNum = useSelector(getInstalledVersionNumSelector);
     const systemLang = useSelector(getSystemLangSelector);
     const scalingDriver = useSelector(selectScalingDriver);
     const deviceName = useDeviceName();
-    const isIntel = useIsIntel();
     const isUpdated = installedVersionNum === latestVersionNum && Boolean(latestVersionNum);
     SP_REACT.useEffect(() => {
         const fn = async () => {
@@ -21317,21 +21255,7 @@ const OtaUpdates = () => {
                         display: "flex",
                         justifyContent: "center",
                         alignItems: "center",
-                    }, layout: "below" }, updateInProgress ? t('SYSTEM_INFO_UPDATING', 'Updating...') : buttonText)))),
-        !isIntel && (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
-            window.SP_REACT.createElement(DeckyRow, null,
-                window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_DETECT_AMD_UNDERVOLT', 'Detect AMD undervolt'), bottomSeparator: "none" }, t('SYSTEM_INFO_DETECT_AMD_UNDERVOLT_DESC', 'Check if your device supports ryzenadj-based CPU undervolting. If it does, you should see a toggle appear in the advanced options. This will reboot Steam.'))),
-            window.SP_REACT.createElement(DeckyRow, null,
-                window.SP_REACT.createElement(DeckyButton, { onClick: async () => {
-                        setCheckAmdUndervolt(true);
-                        await checkRyzenadjCoall();
-                        setCheckAmdUndervolt(false);
-                    }, style: {
-                        width: "100%",
-                        display: "flex",
-                        justifyContent: "center",
-                        alignItems: "center",
-                    }, layout: "below" }, checkAmdUndervolt ? t('SYSTEM_INFO_UPDATING', 'Updating...') : t('SYSTEM_INFO_CHECK_AMD_UNDERVOLT', 'Check AMD undervolt')))))));
+                    }, layout: "below" }, updateInProgress ? t('SYSTEM_INFO_UPDATING', 'Updating...') : buttonText))))));
 };
 
 const getOptions$1 = (powerGovernorOptions, simpleLabelsEnabled) => {
