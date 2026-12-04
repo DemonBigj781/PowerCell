@@ -62,17 +62,28 @@ def _read_label(path):
     return None
 
 
-def classify_form_factor(vendor, product, chassis_type):
-  # Valve's LCD Deck identifies itself as SMBIOS Portable, not Hand Held.
-  key = ((vendor or '').strip().casefold(), (product or '').strip().casefold())
-  if key in (('valve', 'jupiter'), ('valve', 'galileo')):
+def classify_form_factor(vendor, product, chassis_type, family=None, version=None):
+  vendor = (vendor or '').strip().casefold()
+  product = (product or '').strip().casefold()
+  identity = ' '.join((product, (family or '').casefold(), (version or '').casefold()))
+  # Some gaming handhelds identify the enclosure as Portable or Notebook.
+  if vendor == 'valve' and product in ('jupiter', 'galileo'):
     return 'handheld'
-  # DMTF SMBIOS System Enclosure type 11 is Hand Held. Type 8 (Portable)
-  # and other ambiguous types are not enough to classify the device.
+  if vendor.startswith(('asustek', 'asus')) and re.search(r'\brog ally\b', identity):
+    return 'handheld'
+  if vendor.startswith('lenovo') and re.search(r'\blegion go\b', identity):
+    return 'handheld'
+  # SMBIOS System Enclosure types; these classify the chassis, not fan voltage.
   if chassis_type == 11:
     return 'handheld'
-  if chassis_type in (3, 4, 5, 6, 7, 9, 10, 13, 14, 17, 23, 30, 31, 32, 35, 36):
-    return 'not-handheld'
+  if chassis_type in (3, 4, 5, 6, 7, 13, 35, 36):
+    return 'desktop'
+  if chassis_type in (9, 10, 14):
+    return 'laptop'
+  if chassis_type in (17, 23):
+    return 'server'
+  if chassis_type in (30, 31, 32):
+    return 'tablet-convertible'
   return 'unknown'
 
 
@@ -80,7 +91,9 @@ def detect_form_factor():
   dmi = '/sys/class/dmi/id/'
   return classify_form_factor(_read_label(dmi + 'sys_vendor'),
                               _read_label(dmi + 'product_name'),
-                              _read_int(dmi + 'chassis_type'))
+                              _read_int(dmi + 'chassis_type'),
+                              _read_label(dmi + 'product_family'),
+                              _read_label(dmi + 'product_version'))
 
 
 def _detect_deck_tdp_max():

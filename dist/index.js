@@ -21262,7 +21262,11 @@ const OtaUpdates = () => {
     const scalingDriver = useSelector(selectScalingDriver);
     const deviceName = useDeviceName();
     const formFactor = useSelector(state => state.settings.deviceFormFactor);
-    const formFactorLabel = formFactor === "handheld" ? "Handheld" : formFactor === "not-handheld" ? "Not handheld" : "Unknown";
+    const formFactorLabels = {
+        handheld: "Handheld", desktop: "Desktop", laptop: "Laptop", server: "Server",
+        "tablet-convertible": "Tablet / Convertible", "not-handheld": "Not handheld",
+    };
+    const formFactorLabel = formFactorLabels[formFactor] || "Unknown";
     const isUpdated = installedVersionNum === latestVersionNum && Boolean(latestVersionNum);
     SP_REACT.useEffect(() => {
         const fn = async () => {
