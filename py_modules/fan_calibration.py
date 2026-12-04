@@ -384,22 +384,27 @@ def estimate(steps):
         'fitEndpoints': [reported(points[0]), reported(points[-1])],
     }
 
+def ramp_targets(max_rpm, cooling_floor):
+    if not 0 <= cooling_floor <= max_rpm / 2:
+        raise CalibrationError('Automatic cooling is already requesting more than half speed. No fan override applied.')
+    presets = [round(max_rpm * index / RAMP_STEPS) for index in range(1, RAMP_STEPS+1)]
+    first_allowed = next(rpm for rpm in presets if rpm >= cooling_floor)
+    return [max(first_allowed, rpm) for rpm in presets]
+
+
 def sweep(read, target, take, restore, max_rpm, stock_target, sleep=time.sleep, monotonic=time.monotonic):
     original = read()
     # Never command a speed lower than the stock controller's pre-test
     # request. Rounding up the first targets is safer than slowing the fan.
-    cooling_floor = max(original[0], stock_target)
-    if not 0 <= cooling_floor <= max_rpm / 2:
-        raise CalibrationError('Automatic cooling is already requesting more than half speed. No fan override applied.')
+    targets = ramp_targets(max_rpm, max(original[0], stock_target))
     steps = []
     try:
         take()
         start = monotonic()
-        for index in range(RAMP_STEPS):
+        for index, goal in enumerate(targets):
             step_start = start + index * STEP_SECONDS
             if monotonic() >= step_start + STEP_SECONDS:
                 continue
-            goal = max(cooling_floor, round(max_rpm * (index+1) / RAMP_STEPS))
             target(goal)
             samples = timed_snapshot(read, sleep, monotonic, start=step_start)
             row = average_step(goal, samples)

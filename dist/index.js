@@ -21065,7 +21065,7 @@ const FanPowerCalibration = () => {
         : "";
     const message = status.status === "complete"
         ? `${status.extraWatts} W extra from ${status.baselineRpm} to ${status.higherRpm} RPM. Automatic fan control resumed.${averages}${model}`
-        : status.message || (status.status === "running" ? "Recording wattage during the fan ramp. Keep the Deck unplugged." : "A ten-second ramp with ten readings per step, from 10% to 100% of max RPM without dropping below automatic cooling. Run unplugged.");
+        : status.message || (status.status === "running" ? "Recording wattage during the fan ramp. Keep the Deck unplugged." : "Ten fixed RPM presets (10% to 100%), sampled once per tenth of a second. Starts at or above the current automatic cooling request. Run unplugged.");
     return window.SP_REACT.createElement(DeckyRow, null,
         window.SP_REACT.createElement(DeckyButton, {
             onClick: async () => {
