@@ -21632,7 +21632,7 @@ const CpuClockControls = () => {
             refreshClockInfo();
         });
     };
-    return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
+    return (window.SP_REACT.createElement(DeckySection, { title: "CPU Range" },
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckySlider, { label: "CPU Minimum Clock", value: currentMin, description: `${currentMin} MHz`, min: minLimit, max: currentMax, step: step, validValues: "range", bottomSeparator: "none", onChange: (newMin) => applyLimits(newMin, currentMax) })),
         window.SP_REACT.createElement(DeckyRow, null,
@@ -21663,7 +21663,7 @@ const GpuRangeSliders = ({ showSeparator }) => {
     if (!(min && max) || currentMin < 1 || currentMax < 1) {
         return window.SP_REACT.createElement("span", null, t('GPU_UNSUPPORTED', 'Unsupported on this device.'));
     }
-    return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
+    return (window.SP_REACT.createElement(DeckySection, { title: "GPU Range" },
         window.SP_REACT.createElement(DeckySlider, { label: t('GPU_RANGE_MIN_FREQ', 'GPU Minimum Clock'), value: currentMin, step: 50, description: `${currentMin} MHz`, min: min, max: currentMax, validValues: "range", bottomSeparator: "none", onChange: (newMin) => {
                 return setMinFreq(newMin);
             } }),
@@ -21740,16 +21740,13 @@ const PowerControl = () => {
     SP_REACT.useEffect(() => {
         fetchPowerControlInfo();
     }, []);
-    if (!powerControlInfo || !powerControlInfo.powerControlsEnabled) {
-        return window.SP_REACT.createElement(DeckySection, { title: "PowerCell Performance" },
-            window.SP_REACT.createElement(PerformanceReadout, null));
-    }
-    return (window.SP_REACT.createElement(DeckySection, { title: "PowerCell Performance" },
-        window.SP_REACT.createElement(PerformanceReadout, null),
-        window.SP_REACT.createElement(CpuClockControls, null),
-        window.SP_REACT.createElement(DeckyRow, null,
+    return window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
+        window.SP_REACT.createElement(DeckySection, { title: "PowerCell Performance" },
+            window.SP_REACT.createElement(PerformanceReadout, null)),
+        powerControlInfo?.powerControlsEnabled && window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
+            window.SP_REACT.createElement(CpuClockControls, null),
             window.SP_REACT.createElement(ErrorBoundary, { title: "GPU Clock Controls" },
-                window.SP_REACT.createElement(GpuRangeSliders, { showSeparator: true })))));
+                window.SP_REACT.createElement(GpuRangeSliders, { showSeparator: true }))));
 };
 
 const App = SP_REACT.memo(({}) => {
