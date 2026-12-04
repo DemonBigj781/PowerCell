@@ -21,12 +21,10 @@ CAP_LABELS = ('slowPPT', 'fastPPT')
 SYSTEMCTL = '/usr/bin/systemctl'
 APU_LIMIT_W = 12
 APU_MATCH_TOLERANCE_W = .5
-MIN_MATCHES = 3
+MIN_MATCHES = 10
 NVME_ACTIVITY_MATCH = .05
-BASELINE_ATTEMPTS = 12
-WINDOW_SAMPLES = 5
-MAX_WINDOW_SECONDS = 5
-MAX_SAMPLE_INTERVAL = .5
+SNAPSHOT_SECONDS = 5
+SAMPLE_INTERVAL = .1
 MAX_RPM_TOLERANCE = 500
 STOCK_FAN_CONFIG = Path('/usr/share/jupiter-fan-control/jupiter-config.yaml')
 
@@ -254,7 +252,10 @@ def read_sample(dev):
     if number(fan/'fan1_fault'):
         raise CalibrationError('Fan fault detected.')
     temps=[number(cpu/'temp1_input'),number(gpu/'temp1_input')]
-    w=number(gpu/'power1_average')/1e6
+    try:
+        w = number(gpu / 'power1_input') / 1e6
+    except (OSError, ValueError):
+        w = number(gpu / 'power1_average') / 1e6
     voltage=number(b/'voltage_now'); current=abs(number(b/'current_now'))
     if text(b/'status')!='Discharging' or number('/sys/class/power_supply/ACAD/online'):
         raise CalibrationError('Power source changed during the test.')
@@ -274,7 +275,7 @@ def nvme_busy_ticks():
     return counts or None
 
 def storage_load(previous, current, elapsed):
-    if previous is None or current is None or elapsed < .15 or elapsed > 3:
+    if previous is None or current is None or elapsed < .075 or elapsed > 3:
         return None
     if previous.keys() != current.keys() or any(current[k] < previous[k] for k in current):
         return None
@@ -290,21 +291,36 @@ def comparable_storage(*samples):
 def med(xs, i):
     return statistics.median(x[i] for x in xs)
 
-def collect_baseline(read, sleep):
+def timed_snapshot(read, sleep, monotonic, start=None, rpm_target=None):
+    if start is None:
+        start = monotonic()
+    deadline = start + SNAPSHOT_SECONDS
     samples = []
-    for _ in range(BASELINE_ATTEMPTS):
+    for slot in range(round(SNAPSHOT_SECONDS / SAMPLE_INTERVAL)):
+        scheduled = start + slot * SAMPLE_INTERVAL
+        now = monotonic()
+        if now >= deadline:
+            break
+        if now - scheduled >= SAMPLE_INTERVAL:
+            continue  # Skip missed slots rather than issuing burst reads.
+        if scheduled > now:
+            sleep(scheduled - now)
+        if monotonic() >= deadline:
+            break
         try:
             sample = read()
         except PowerSampleError:
-            samples.clear()
-        else:
-            if samples and sample[3] != samples[-1][3]:
-                samples.clear()
+            if rpm_target is not None:
+                raise  # Stop the fan override immediately on an over-limit sample.
+            continue
+        if monotonic() >= deadline:
+            break
+        if rpm_target is None or abs(sample[0] - rpm_target) <= MAX_RPM_TOLERANCE:
             samples.append(sample)
-            if len(samples) >= WINDOW_SAMPLES:
-                return samples
-        sleep(1)
-    raise CalibrationError('Could not collect enough valid wattage samples; the fan was not overridden.')
+    remaining = deadline - monotonic()
+    if remaining > 0:
+        sleep(remaining)
+    return samples
 
 def matched_power_differences(a, b, c):
     # Compare each raised-speed sample to distinct baseline samples at similar
@@ -341,39 +357,37 @@ def estimate(a, b, c):
     all_samples = a + b + c
     if any(s[3] != all_samples[0][3] for s in all_samples):
         raise CalibrationError('Screen brightness changed during the wattage measurement.')
-    delta = statistics.mean(matched_power_differences(a, b, c))
+    matches = matched_power_differences(a, b, c)
+    delta = statistics.mean(matches)
     if not .10 <= delta <= 4:
         raise CalibrationError('Fan power difference was not above the noise. No calibration saved.')
-    return {'baselineRpm': round(slow), 'higherRpm': round(fast), 'extraWatts': round(delta, 2)}
+    def averages(samples):
+        return {
+            'samples': len(samples),
+            'rpm': round(statistics.mean(x[0] for x in samples)),
+            'apuWatts': round(statistics.mean(x[2] for x in samples), 2),
+            'batteryWatts': round(statistics.mean(x[1] + x[2] for x in samples), 2),
+        }
+    return {'baselineRpm': round(slow), 'higherRpm': round(fast), 'extraWatts': round(delta, 2),
+            'matchedSamples': len(matches), 'snapshots': {
+                'before': averages(a), 'max': averages(b), 'after': averages(c),
+            }}
 
 def sweep(read, target, take, restore, max_rpm, sleep=time.sleep, monotonic=time.monotonic):
-    def window():
-        arr=[]
-        for _ in range(WINDOW_SAMPLES):
-            arr.append(read())
-            sleep(1)
-        return arr
-    first=collect_baseline(read, sleep)
-    old=med(first,0)
+    first = timed_snapshot(read, sleep, monotonic)
+    if len(first) < MIN_MATCHES:
+        raise CalibrationError('Could not collect enough valid baseline wattage samples; the fan was not overridden.')
+    old = med(first, 0)
     if not 0 <= old <= 3250:
         raise CalibrationError('Stock fan speed is too high for a quiet baseline.')
     if max_rpm - old < 650:
         raise CalibrationError('Stock maximum is too close to normal fan speed.')
-    high = []
     try:
         take()
         read()
-        deadline = monotonic() + MAX_WINDOW_SECONDS
+        start = monotonic()
         target(max_rpm)
-        while monotonic() < deadline:
-            sample = read()
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                break
-            # Ignore samples while the fan is still ramping.
-            if abs(sample[0] - max_rpm) <= MAX_RPM_TOLERANCE:
-                high.append(sample)
-            sleep(min(MAX_SAMPLE_INTERVAL, remaining))
+        high = timed_snapshot(read, sleep, monotonic, start=start, rpm_target=max_rpm)
     finally:
         restore()
     if len(high) < MIN_MATCHES:
@@ -384,8 +398,10 @@ def sweep(read, target, take, restore, max_rpm, sleep=time.sleep, monotonic=time
         sleep(1)
     else:
         raise CalibrationError('Normal fan speed did not settle after restoration.')
-    last=window()
-    return estimate(first,high,last)
+    last = timed_snapshot(read, sleep, monotonic)
+    if len(last) < MIN_MATCHES:
+        raise CalibrationError('Could not collect enough valid readings after restoring automatic fan control.')
+    return estimate(first, high, last)
 
 def write_status(**info):
     tmp=STATE.with_suffix('.tmp')
@@ -486,7 +502,13 @@ def main():
             read_sample(dev)
         except PowerSampleError:
             pass
-        clocks = lock_apu_clocks(dev[1])
+        try:
+            clocks = lock_apu_clocks(dev[1])
+        except (CalibrationError, OSError, ValueError):
+            # Do not sweep if recovery fails. Otherwise the matched snapshots
+            # can work with stock clocks, without inventing a fixed wattage.
+            restore_apu_controls()
+            clocks = None
         phase = 'baseline'
         def take():
             nonlocal phase
@@ -504,7 +526,8 @@ def main():
         def sample_phase():
             nonlocal last_ticks, last_time
             try:
-                verify_apu_clocks(dev[1], clocks)
+                if clocks is not None:
+                    verify_apu_clocks(dev[1], clocks)
                 sample = read_sample(dev)
                 ticks, now = nvme_busy_ticks(), time.monotonic()
                 activity = storage_load(last_ticks, ticks, now - last_time) if last_time is not None else None
@@ -513,7 +536,7 @@ def main():
             except CalibrationError as e:
                 raise type(e)(f'{phase.capitalize()}: {e}') from e
         result=sweep(sample_phase,lambda rpm:(dev[0]/'fan1_target').write_text(str(rpm)),take,restore,max_rpm)
-        write_status(status='complete',**result)
+        write_status(status='complete', clocksPinned=clocks is not None, **result)
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
         write_status(status='error',message=str(e) if isinstance(e,CalibrationError) else 'Calibration stopped; no result saved.')
     finally:
