@@ -21057,15 +21057,15 @@ const FanPowerCalibration = () => {
         }, 1500);
         return () => { mounted = false; window.clearInterval(timer); };
     }, [status.status]);
-    const averages = status.snapshots?.half && status.snapshots?.full
-        ? ` Average APU: ${status.snapshots.half.apuWatts} W at half, ${status.snapshots.full.apuWatts} W at full.`
+    const averages = status.fitEndpoints?.length === 2
+        ? ` Fit used ${status.fitSteps} step averages. APU averaged ${status.fitEndpoints[0].apuWatts} W at the low point and ${status.fitEndpoints[1].apuWatts} W at the high point.`
         : "";
     const model = Number.isFinite(status.cubicModelAtFullWatts)
-        ? ` Speed-dependent model at full: ${status.cubicModelAtFullWatts} W (est., excludes fixed draw).`
+        ? ` Speed-dependent model at the highest measured RPM: ${status.cubicModelAtFullWatts} W (est., excludes fixed draw).`
         : "";
     const message = status.status === "complete"
         ? `${status.extraWatts} W extra from ${status.baselineRpm} to ${status.higherRpm} RPM. Automatic fan control resumed.${averages}${model}`
-        : status.message || (status.status === "running" ? "Comparing wattage at half and full fan speed. Keep the Deck unplugged." : "Samples half and full speed for five seconds each. Reports the difference in watts, then restores automatic fan control. Run unplugged.");
+        : status.message || (status.status === "running" ? "Recording wattage during the fan ramp. Keep the Deck unplugged." : "A ten-second ramp with ten readings per step, from 10% to 100% of max RPM without dropping below automatic cooling. Run unplugged.");
     return window.SP_REACT.createElement(DeckyRow, null,
         window.SP_REACT.createElement(DeckyButton, {
             onClick: async () => {

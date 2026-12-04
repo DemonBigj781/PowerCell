@@ -21,11 +21,12 @@ CAP_LABELS = ('slowPPT', 'fastPPT')
 SYSTEMCTL = '/usr/bin/systemctl'
 APU_LIMIT_W = 12
 APU_MATCH_TOLERANCE_W = .5
-MIN_MATCHES = 10
+MIN_STEP_SAMPLES = 4
+MIN_FIT_STEPS = 5
+RAMP_STEPS = 10
 NVME_ACTIVITY_MATCH = .05
-SNAPSHOT_SECONDS = 5
+STEP_SECONDS = 1
 SAMPLE_INTERVAL = .1
-MAX_RPM_TOLERANCE = 500
 STOCK_FAN_CONFIG = Path('/usr/share/jupiter-fan-control/jupiter-config.yaml')
 
 class CalibrationError(Exception):
@@ -291,12 +292,10 @@ def comparable_storage(*samples):
 def med(xs, i):
     return statistics.median(x[i] for x in xs)
 
-def timed_snapshot(read, sleep, monotonic, start=None, rpm_target=None):
-    if start is None:
-        start = monotonic()
-    deadline = start + SNAPSHOT_SECONDS
+def timed_snapshot(read, sleep, monotonic, start):
+    deadline = start + STEP_SECONDS
     samples = []
-    for slot in range(round(SNAPSHOT_SECONDS / SAMPLE_INTERVAL)):
+    for slot in range(round(STEP_SECONDS / SAMPLE_INTERVAL)):
         scheduled = start + slot * SAMPLE_INTERVAL
         now = monotonic()
         if now >= deadline:
@@ -307,92 +306,108 @@ def timed_snapshot(read, sleep, monotonic, start=None, rpm_target=None):
             sleep(scheduled - now)
         if monotonic() >= deadline:
             break
-        try:
-            sample = read()
-        except PowerSampleError:
-            if rpm_target is not None:
-                raise  # Stop the fan override immediately on an over-limit sample.
-            continue
+        sample = read()
         if monotonic() >= deadline:
             break
-        if rpm_target is None or abs(sample[0] - rpm_target) <= MAX_RPM_TOLERANCE:
-            samples.append(sample)
+        samples.append(sample)
     remaining = deadline - monotonic()
     if remaining > 0:
         sleep(remaining)
     return samples
 
-def matched_power_differences(half, full):
-    pairs = []
-    for i, lower in enumerate(half):
-        for j, higher in enumerate(full):
-            distance = abs(lower[2] - higher[2])
-            if distance <= APU_MATCH_TOLERANCE_W and comparable_storage(lower, higher):
-                pairs.append((distance, i, j))
-    used_half, used_full = set(), set()
-    deltas = []
-    for _, i, j in sorted(pairs):
-        if i in used_half or j in used_full:
-            continue
-        used_half.add(i)
-        used_full.add(j)
-        deltas.append(full[j][1] - half[i][1])
-    if len(deltas) < MIN_MATCHES:
-        raise CalibrationError('Not enough samples at comparable APU and storage loads across fan speeds. No calibration saved.')
-    if max(deltas) - min(deltas) > .45:
-        raise CalibrationError('Matched wattage differences fluctuated too much. No calibration saved.')
-    return deltas
-
 def cubic_fraction(rpm, low, high):
-    # Same chassis and airflow path: use the speed-cubed fan affinity
-    # approximation, anchored to actual tachometer readings.
     return ((rpm / high) ** 3 - (low / high) ** 3) / (1 - (low / high) ** 3)
 
+def average_step(target, samples):
+    if len(samples) < MIN_STEP_SAMPLES:
+        return None
+    if any(x[3] != samples[0][3] for x in samples):
+        raise CalibrationError('Screen brightness changed during the ramp.')
+    storage = [x[4] for x in samples if x[4] is not None]
+    return {
+        'targetRpm': target,
+        'samples': len(samples),
+        'rpm': statistics.mean(x[0] for x in samples),
+        'apuWatts': statistics.mean(x[2] for x in samples),
+        'batteryWatts': statistics.mean(x[1] + x[2] for x in samples),
+        'residualWatts': statistics.mean(x[1] for x in samples),
+        'brightness': samples[0][3],
+        'storage': statistics.mean(storage) if storage else None,
+    }
 
-def estimate(half, full):
-    low = med(half, 0)
-    high = med(full, 0)
-    if high - low < 650:
-        raise CalibrationError('Fan speeds did not settle at distinct levels.')
-    all_samples = half + full
-    if any(s[3] != all_samples[0][3] for s in all_samples):
-        raise CalibrationError('Screen brightness changed during the wattage measurement.')
-    matches = matched_power_differences(half, full)
-    delta = statistics.mean(matches)
-    if not .10 <= delta <= 4:
-        raise CalibrationError('Fan power difference was not above the noise. No calibration saved.')
-    def averages(samples):
-        return {
-            'samples': len(samples),
-            'rpm': round(statistics.mean(x[0] for x in samples)),
-            'apuWatts': round(statistics.mean(x[2] for x in samples), 2),
-            'batteryWatts': round(statistics.mean(x[1] + x[2] for x in samples), 2),
-        }
-    return {'baselineRpm': round(low), 'higherRpm': round(high), 'extraWatts': round(delta, 2),
-            'baselineKind': 'half', 'matchedSamples': len(matches),
-            'cubicModelAtFullWatts': round(delta / (1 - (low / high) ** 3), 2),
-            'snapshots': {'half': averages(half), 'full': averages(full)}}
+def comparable_steps(a, b):
+    a_storage, b_storage = a['storage'], b['storage']
+    return (
+        abs(a['apuWatts'] - b['apuWatts']) <= APU_MATCH_TOLERANCE_W
+        and ((a_storage is None and b_storage is None) or
+             (a_storage is not None and b_storage is not None and
+              abs(a_storage - b_storage) <= NVME_ACTIVITY_MATCH))
+    )
 
-def sweep(read, target, take, restore, max_rpm, sleep=time.sleep, monotonic=time.monotonic):
-    half_rpm = round(max_rpm / 2)
+def estimate(steps):
+    if len(steps) < MIN_FIT_STEPS:
+        raise CalibrationError('Not enough valid one-second averages. No estimate saved.')
+    if any(x['brightness'] != steps[0]['brightness'] for x in steps):
+        raise CalibrationError('Screen brightness changed during the ramp.')
+    # Use a group with overlapping APU and storage draw. Fit the ten-point
+    # averages, not individual samples or commanded fan speeds.
+    groups = []
+    for seed in sorted(steps, key=lambda x: x['apuWatts']):
+        group = [seed]
+        for row in steps:
+            if row is not seed and all(comparable_steps(row, prev) for prev in group):
+                group.append(row)
+        if len(group) >= MIN_FIT_STEPS:
+            groups.append(sorted(group, key=lambda x: x['rpm']))
+    if not groups:
+        raise CalibrationError('APU or storage load differed too much across fan speeds. No estimate saved.')
+    points = max(groups, key=lambda g: (g[-1]['rpm'] - g[0]['rpm'], len(g)))
+    lo, hi = points[0]['rpm'], points[-1]['rpm']
+    if hi - lo < 1000 or len({round(x['rpm'] / 150) for x in points}) < 4:
+        raise CalibrationError('Fan RPM did not span enough distinct speeds. No estimate saved.')
+    x = [(p['rpm'] / hi) ** 3 for p in points]
+    y = [p['residualWatts'] for p in points]
+    xbar, ybar = statistics.mean(x), statistics.mean(y)
+    slope = sum((u-xbar)*(v-ybar) for u,v in zip(x,y)) / sum((u-xbar)**2 for u in x)
+    intercept = ybar - slope*xbar
+    delta = slope * (1 - (lo / hi)**3)
+    if not .10 <= delta <= 4 or max(abs(v-intercept-slope*u) for u,v in zip(x,y)) > .35:
+        raise CalibrationError('The fan power difference was below the noise or did not fit the curve. No estimate saved.')
+    def reported(row):
+        return {name: (round(value) if name == 'rpm' else round(value, 2))
+                for name, value in row.items()
+                if name in ('targetRpm', 'samples', 'rpm', 'apuWatts', 'batteryWatts')}
+    return {
+        'baselineRpm': round(lo), 'higherRpm': round(hi), 'extraWatts': round(delta, 2),
+        'cubicModelAtFullWatts': round(slope, 2), 'fitSteps': len(points),
+        'snapshots': [reported(row) for row in steps],
+        'fitEndpoints': [reported(points[0]), reported(points[-1])],
+    }
+
+def sweep(read, target, take, restore, max_rpm, stock_target, sleep=time.sleep, monotonic=time.monotonic):
     original = read()
-    if not 0 <= original[0] <= half_rpm:
-        raise CalibrationError('The stock fan is already above half speed. No fan override applied.')
+    # Never command a speed lower than the stock controller's pre-test
+    # request. Rounding up the first targets is safer than slowing the fan.
+    cooling_floor = max(original[0], stock_target)
+    if not 0 <= cooling_floor <= max_rpm / 2:
+        raise CalibrationError('Automatic cooling is already requesting more than half speed. No fan override applied.')
+    steps = []
     try:
         take()
-        half_start = monotonic()
-        target(half_rpm)
-        half = timed_snapshot(read, sleep, monotonic, start=half_start, rpm_target=half_rpm)
-        if len(half) < MIN_MATCHES:
-            raise CalibrationError('Not enough readings near half speed during the five-second window.')
-        full_start = monotonic()
-        target(max_rpm)
-        full = timed_snapshot(read, sleep, monotonic, start=full_start, rpm_target=max_rpm)
+        start = monotonic()
+        for index in range(RAMP_STEPS):
+            step_start = start + index * STEP_SECONDS
+            if monotonic() >= step_start + STEP_SECONDS:
+                continue
+            goal = max(cooling_floor, round(max_rpm * (index+1) / RAMP_STEPS))
+            target(goal)
+            samples = timed_snapshot(read, sleep, monotonic, start=step_start)
+            row = average_step(goal, samples)
+            if row is not None:
+                steps.append(row)
     finally:
         restore()
-    if len(full) < MIN_MATCHES:
-        raise CalibrationError('Not enough readings near full speed during the five-second window.')
-    return estimate(half, full)
+    return estimate(steps)
 
 def write_status(**info):
     tmp=STATE.with_suffix('.tmp')
@@ -526,7 +541,8 @@ def main():
                 return (*sample, activity)
             except CalibrationError as e:
                 raise type(e)(f'{phase.capitalize()}: {e}') from e
-        result=sweep(sample_phase,lambda rpm:(dev[0]/'fan1_target').write_text(str(rpm)),take,restore,max_rpm)
+        stock_target = number(dev[0] / 'fan1_target')
+        result=sweep(sample_phase,lambda rpm:(dev[0]/'fan1_target').write_text(str(rpm)),take,restore,max_rpm,stock_target)
         write_status(status='complete', clocksPinned=clocks is not None, **result)
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
         write_status(status='error',message=str(e) if isinstance(e,CalibrationError) else 'Calibration stopped; no result saved.')
