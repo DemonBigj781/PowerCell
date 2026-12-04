@@ -165,7 +165,6 @@ var AdvancedOptionsEnum;
     AdvancedOptionsEnum["ENABLE_CHARGE_LIMIT"] = "enableChargeLimit";
     AdvancedOptionsEnum["CHARGE_LIMIT"] = "chargeLimit";
     AdvancedOptionsEnum["ENABLE_SIMPLE_EPP_LABELS"] = "enableSimpleEppLabels";
-    AdvancedOptionsEnum["ENABLE_MAX_TDP_OVERRIDE"] = "enableMaxTdpOverride";
 })(AdvancedOptionsEnum || (AdvancedOptionsEnum = {}));
 var AdvancedOptionsType;
 (function (AdvancedOptionsType) {
@@ -20461,8 +20460,6 @@ var ja = {
 	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "警告、注意して使用してください。ryzenadj --set-coallフラグ値",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "LenovoカスタムTDPモード",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "TDP制御にWMIを使用",
-	ADVANCED_FORCE_OVERRIDE_MAX_TDP: "(危険) 最大TDP制限を強制オーバーライド",
-	ADVANCED_FORCE_OVERRIDE_MAX_TDP_DESC: "警告、何をしているか理解している場合のみ使用してください。最大TDP制限を120Wに設定します",
 	HARDWARE_LOCKS_TITLE: "ハードウェア制限",
 	HARDWARE_LOCK_POWER_TITLE: "電力",
 	HARDWARE_LOCK_CPU_TITLE: "CPU",
@@ -20550,8 +20547,6 @@ var ko = {
 	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "경고, 주의해서 사용하세요. ryzenadj --set-coall 플래그 값",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "레노버 커스텀 TDP 모드",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "TDP 제어에 WMI 사용",
-	ADVANCED_FORCE_OVERRIDE_MAX_TDP: "(위험) 최대 TDP 제한 강제 오버라이드",
-	ADVANCED_FORCE_OVERRIDE_MAX_TDP_DESC: "경고, 하고 있는 작업을 아는 경우에만 사용하세요. 최대 TDP 제한을 120W로 설정합니다",
 	HARDWARE_LOCKS_TITLE: "하드웨어 제한",
 	HARDWARE_LOCK_POWER_TITLE: "전력",
 	HARDWARE_LOCK_CPU_TITLE: "CPU",
@@ -20667,8 +20662,6 @@ var template = {
 	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "Warning, use with caution. ryzenadj --set-coall flag value",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "Lenovo Custom TDP Mode",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "Use WMI for TDP control",
-	ADVANCED_FORCE_OVERRIDE_MAX_TDP: "(Danger) Force Override Max TDP Limit",
-	ADVANCED_FORCE_OVERRIDE_MAX_TDP_DESC: "Warning, only use if you know what you are doing. Sets max TDP limit to 120W",
 	HARDWARE_LOCKS_TITLE: "Hardware Locks",
 	HARDWARE_LOCK_POWER_TITLE: "Power",
 	HARDWARE_LOCK_CPU_TITLE: "CPU",
@@ -20756,8 +20749,6 @@ var zh = {
 	ADVANCED_RYZENADJ_UNDERVOLT_DESC: "警告：请谨慎使用。对应 ryzenadj --set-coall 参数值",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE: "联想自定义 TDP 模式",
 	ADVANCED_LENOVO_CUSTOM_TDP_MODE_DESC: "使用 WMI 控制 TDP",
-	ADVANCED_FORCE_OVERRIDE_MAX_TDP: "(危险) 强制覆盖最高 TDP 限制",
-	ADVANCED_FORCE_OVERRIDE_MAX_TDP_DESC: "警告：仅在明确了解风险时使用。会将最高 TDP 限制设为 120 W",
 	HARDWARE_LOCKS_TITLE: "硬件限制",
 	HARDWARE_LOCK_POWER_TITLE: "功率",
 	HARDWARE_LOCK_CPU_TITLE: "CPU",
@@ -20859,23 +20850,8 @@ const t = (key, originalString) => {
 
 // tdp range
 // import { useEffect } from 'react'
-const useMaxSupportedTdpValue = () => {
-    let maxTdp = 40;
-    const deviceName = useDeviceName();
-    const isSteamDeck = useIsSteamDeck();
-    const hardwareLockInfo = useSelector(hardwareLockInfoSelector);
-    const tdpOverride = useAdvancedOption(AdvancedOptionsEnum.ENABLE_MAX_TDP_OVERRIDE);
-    if (isSteamDeck) {
-        const tdpLimit = hardwareLockInfo.limits.tdp;
-        return tdpLimit.detectedMaximum;
-    }
-    if (tdpOverride ||
-        deviceName.includes(Devices.ASUS_FLOW_Z13) ||
-        deviceName.includes(Devices.ASUS_FLOW_Z13_SHORT)) {
-        maxTdp = 120;
-    }
-    return maxTdp;
-};
+const useMaxSupportedTdpValue = () =>
+    useSelector(hardwareLockInfoSelector).limits.tdp.detectedMaximum;
 const TdpRange = () => {
     const [minTdp, setMinTdp] = useMinTdp();
     const [maxTdp, setMaxTdp] = useMaxTdp();

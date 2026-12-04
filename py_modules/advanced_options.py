@@ -33,7 +33,6 @@ class DefaultSettings(Enum):
   ENABLE_CHARGE_LIMIT = 'enableChargeLimit'
   CHARGE_LIMIT = 'chargeLimit'
   ENABLE_SIMPLE_EPP_LABELS = 'enableSimpleEppLabels'
-  ENABLE_MAX_TDP_OVERRIDE = 'enableMaxTdpOverride'
 
 class RogAllySettings(Enum):
   USE_PLATFORM_PROFILE = 'platformProfile'
@@ -292,25 +291,6 @@ def get_advanced_options():
     rog_ally_advanced_options(options)
   if device_utils.is_steam_deck():
     steam_deck_advanced_options(options)
-
-  if not device_utils.is_intel():
-    default_force_tdp = False
-
-    if device_utils.is_amd_strix_halo():
-      default_force_tdp = True
-
-    options.append({
-      'name': t('ADVANCED_FORCE_OVERRIDE_MAX_TDP', '(DANGER) Force Override Max TDP limit'),
-      'type': AdvancedOptionsType.BOOLEAN.value,
-      'description': t('ADVANCED_FORCE_OVERRIDE_MAX_TDP_DESC', 'Warning, only use this if you know what you are doing. Sets 120W max TDP limit'),
-      'defaultValue': default_force_tdp,
-      'currentValue': get_value(DefaultSettings.ENABLE_MAX_TDP_OVERRIDE, default_force_tdp),
-      'statePath': DefaultSettings.ENABLE_MAX_TDP_OVERRIDE.value,
-      'disabled': {
-        'ifFalsy': [DefaultSettings.ENABLE_TDP_CONTROL.value],
-        'hideIfDisabled': True
-      }
-    })
 
   return options
 

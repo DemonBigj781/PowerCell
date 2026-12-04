@@ -171,6 +171,7 @@ def normalize_hardware_locks(raw_locks, detected_limits=None):
 def migrate_legacy_advanced(advanced, detected_limits=None):
   original = deepcopy(advanced) if isinstance(advanced, dict) else {}
   migrated = deepcopy(original)
+  migrated.pop('enableMaxTdpOverride', None)
   migrated.pop('forceDisableTdpOnResume', None)
   migrated.pop('maxTdpOnResume', None)
   migrated.pop('maxTdpOnGameProfileChange', None)
@@ -187,7 +188,8 @@ def migrate_legacy_advanced(advanced, detected_limits=None):
 def visible_advanced_options(options):
   result = []
   retired = {'enableTdpControl', 'acPowerProfiles', 'maxTdpOnAcPower',
-             'maxTdpOnResume', 'maxTdpOnGameProfileChange', 'forceDisableTdpOnResume'}
+             'maxTdpOnResume', 'maxTdpOnGameProfileChange', 'forceDisableTdpOnResume',
+             'enableMaxTdpOverride'}
   for option in options:
     if option.get('statePath') in retired:
       continue
