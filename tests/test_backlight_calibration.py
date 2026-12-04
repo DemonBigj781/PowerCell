@@ -92,3 +92,15 @@ class BacklightCalibrationTest(unittest.TestCase):
             cal.write_state(result_path, {'status': 'error', 'generation': state['token'],
                              'message': 'Screen brightness changed during the ramp.'})
             self.assertEqual(cal.prepare_startup(state), (state, True))
+
+    def test_visible_phase_requires_a_live_current_boot_observation(self):
+        running = {'status': 'running', 'bootId': 'test-boot', 'startedMonotonic': 30}
+        with patch.object(cal, 'current_boot', return_value='test-boot'), \
+             patch.object(cal.time, 'monotonic', return_value=35):
+            self.assertEqual(cal.active_calibration_phase({**running, 'phase': 'fan'}), 'fan')
+            self.assertEqual(cal.active_calibration_phase({**running, 'phase': 'backlight'}), 'backlight')
+            self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'fan', 'status': 'waiting'}))
+            self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'fan', 'bootId': 'old-boot'}))
+            self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'unknown'}))
+        with patch.object(cal.time, 'monotonic', return_value=100):
+            self.assertIsNone(cal.active_calibration_phase({**running, 'phase': 'fan'}))

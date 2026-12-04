@@ -31,6 +31,7 @@ NVME_ACTIVITY_MATCH = .05
 STEP_SECONDS = 1
 SAMPLE_INTERVAL = .1
 SCREEN_BRIGHTNESS_LEVELS = (50, 100)
+OBSERVATION_RUNTIME_SECONDS = 65
 
 class CalibrationError(Exception):
     pass
@@ -331,6 +332,20 @@ def status():
     return {'status': 'idle'}
 
 
+def active_calibration_phase(record=None):
+    record = matching_record() if record is None else record
+    phase = record.get('phase')
+    started = record.get('startedMonotonic')
+    if (record.get('status') != 'running' or phase not in ('fan', 'backlight')
+            or type(started) not in (int, float)
+            or not 0 <= time.monotonic() - started < OBSERVATION_RUNTIME_SECONDS):
+        return None
+    try:
+        return phase if record.get('bootId') == current_boot() else None
+    except OSError:
+        return None
+
+
 def saved_curve():
     data = matching_record()
     if data.get('status') != 'complete':
@@ -588,7 +603,7 @@ def start():
         if not on_battery() or not active(STOCK):
             return {'status': 'waiting'}
         subprocess.run(['/usr/bin/systemd-run','--quiet','--collect','--unit='+UNIT,
-                        '--property=RuntimeMaxSec=65s','--property=TimeoutStopSec=5s',
+                        f'--property=RuntimeMaxSec={OBSERVATION_RUNTIME_SECONDS}s','--property=TimeoutStopSec=5s',
                         '--property=RuntimeDirectory=powercell-fan-calibration',
                         '--property=RuntimeDirectoryPreserve=yes',
                         '--property=ExecStopPost=/usr/bin/python3 -I -B ' + json.dumps(str(Path(__file__).resolve())) + ' --restore-screen-test',
@@ -619,7 +634,9 @@ def main():
         dev = sensors()
         if not active(STOCK) or not on_battery():
             return
-        write_state(curve_path(), {'status': 'running', 'generation': GENERATION})
+        run_state = {'status': 'running', 'generation': GENERATION,
+                     'bootId': current_boot(), 'startedMonotonic': time.monotonic()}
+        write_state(curve_path(), {**run_state, 'phase': 'fan'})
         last_ticks, last_time = None, None
         def sample_phase():
             nonlocal last_ticks, last_time
@@ -648,6 +665,7 @@ def main():
             screen_error = str(e)
         screen_delta, reverse_error = None, None
         try:
+            write_state(curve_path(), {**run_state, 'phase': 'backlight'})
             screen_delta = screen_power_check(dev, sample_phase)
         except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
             if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():

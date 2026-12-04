@@ -21212,7 +21212,7 @@ const FanObservationStatus = () => {
         return () => { mounted = false; window.clearInterval(timer); };
     }, []);
     const summary = status?.status === "complete" ? "Saved"
-        : status?.status === "running" ? "Observing fan and battery power…"
+        : status?.status === "running" ? (status.phase === "backlight" ? "Calibrating backlight power…" : "Calibrating fan power…")
         : status?.message || "No estimate available";
     const watts = status?.screenPower?.screenDeltaWatts;
     const message = Number.isFinite(watts)
@@ -21551,6 +21551,10 @@ const batteryPresentation = (watts, state, status, acOnline) => {
 const fanPowerPresentation = (measured, estimated) =>
     Number.isFinite(measured) ? `${measured.toFixed(2)} W (sensor)`
         : Number.isFinite(estimated) ? `${estimated.toFixed(2)} W (est.)` : "Unavailable";
+const calibrationLabel = (text, active) => active
+    ? window.SP_REACT.createElement("span", { style: { color: "#72BDFF" }, title: "Calibrating",
+        "aria-label": text + ", calibrating" }, text)
+    : text;
 const PerformanceReadout = () => {
     const [snapshot, setSnapshot] = SP_REACT.useState({});
     // Use the running game, not the profile selected by the per-game toggle.
@@ -21577,7 +21581,7 @@ const PerformanceReadout = () => {
     const { cpuClockMHz, gpuClockMHz, powerWatts, fps, frameMs, focus,
         nvmeRatedWatts, batteryNetWatts, batteryState, batteryStatus, batteryAcOnline,
         batteryRemainingMah, batteryWattsFromDelta,
-        internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts, backlightEstimatedWatts } = snapshot || {};
+        internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts, backlightEstimatedWatts, calibrationPhase } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
     const battery = batteryPresentation(batteryNetWatts, batteryState, batteryStatus, batteryAcOnline);
     const remaining = formatBatteryMah(batteryRemainingMah);
@@ -21601,10 +21605,10 @@ const PerformanceReadout = () => {
             window.SP_REACT.createElement(DeckyField, { label: "Internal Fan", bottomSeparator: "none" },
                 Number.isFinite(internalFanRpm) ? `${internalFanRpm} RPM` : "Unavailable")),
         window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: "Fan Power", bottomSeparator: "none" },
+            window.SP_REACT.createElement(DeckyField, { label: calibrationLabel("Fan Power", calibrationPhase === "fan"), bottomSeparator: "none" },
                 fanPowerPresentation(fanMeasuredWatts, fanModelEstimatedWatts))),
         window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: "Backlight Power (Est.)", bottomSeparator: "none" },
+            window.SP_REACT.createElement(DeckyField, { label: calibrationLabel("Backlight Power (Est.)", calibrationPhase === "backlight"), bottomSeparator: "none" },
                 window.SP_REACT.createElement("span", { title: "Brightness-dependent power only; excludes fixed screen electronics" },
                     formatWatts(backlightEstimatedWatts)))),
         window.SP_REACT.createElement(DeckyRow, null,
