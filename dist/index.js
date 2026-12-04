@@ -21057,12 +21057,12 @@ const FanPowerCalibration = () => {
         }, 1500);
         return () => { mounted = false; window.clearInterval(timer); };
     }, [status.status]);
-    const averages = status.snapshots
-        ? ` APU average: ${status.snapshots.before.apuWatts} / ${status.snapshots.max.apuWatts} / ${status.snapshots.after.apuWatts} W (before / max / after).`
+    const averages = status.snapshots?.half && status.snapshots?.full
+        ? ` Average APU: ${status.snapshots.half.apuWatts} W at half, ${status.snapshots.full.apuWatts} W at full.`
         : "";
     const message = status.status === "complete"
         ? `${status.extraWatts} W extra from ${status.baselineRpm} to ${status.higherRpm} RPM. Automatic fan control resumed.${averages}`
-        : status.message || (status.status === "running" ? "Comparing wattage at two fan speeds. Keep the Deck unplugged." : "Estimates extra fan watts with a five-second sweep. Temporarily pins CPU and GPU clock ranges, then restores them. Run unplugged.");
+        : status.message || (status.status === "running" ? "Comparing wattage at half and full fan speed. Keep the Deck unplugged." : "Samples half and full speed for five seconds each. Reports the difference in watts, then restores automatic fan control. Run unplugged.");
     return window.SP_REACT.createElement(DeckyRow, null,
         window.SP_REACT.createElement(DeckyButton, {
             onClick: async () => {

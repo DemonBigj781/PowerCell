@@ -322,42 +322,36 @@ def timed_snapshot(read, sleep, monotonic, start=None, rpm_target=None):
         sleep(remaining)
     return samples
 
-def matched_power_differences(a, b, c):
-    # Compare each raised-speed sample to distinct baseline samples at similar
-    # package power on both sides of the sweep. Residual = battery W minus APU W.
-    matches = []
-    for i, before in enumerate(a):
-        for j, raised in enumerate(b):
-            for k, after in enumerate(c):
-                apu = (before[2], raised[2], after[2])
-                span = max(apu) - min(apu)
-                if span <= APU_MATCH_TOLERANCE_W and comparable_storage(before, raised, after):
-                    matches.append((span, i, j, k))
-    used = (set(), set(), set())
-    deltas, baseline_drift = [], []
-    for _, i, j, k in sorted(matches):
-        if any(index in picked for index, picked in zip((i, j, k), used)):
+def matched_power_differences(half, full):
+    pairs = []
+    for i, lower in enumerate(half):
+        for j, higher in enumerate(full):
+            distance = abs(lower[2] - higher[2])
+            if distance <= APU_MATCH_TOLERANCE_W and comparable_storage(lower, higher):
+                pairs.append((distance, i, j))
+    used_half, used_full = set(), set()
+    deltas = []
+    for _, i, j in sorted(pairs):
+        if i in used_half or j in used_full:
             continue
-        for index, picked in zip((i, j, k), used):
-            picked.add(index)
-        before, raised, after = a[i][1], b[j][1], c[k][1]
-        baseline_drift.append(abs(before - after))
-        deltas.append(raised - (before + after) / 2)
+        used_half.add(i)
+        used_full.add(j)
+        deltas.append(full[j][1] - half[i][1])
     if len(deltas) < MIN_MATCHES:
         raise CalibrationError('Not enough samples at comparable APU and storage loads across fan speeds. No calibration saved.')
-    if statistics.median(baseline_drift) > .30 or max(deltas) - min(deltas) > .45:
+    if max(deltas) - min(deltas) > .45:
         raise CalibrationError('Matched wattage differences fluctuated too much. No calibration saved.')
     return deltas
 
-def estimate(a, b, c):
-    slow = (med(a, 0) + med(c, 0)) / 2
-    fast = med(b, 0)
-    if fast - slow < 650 or abs(med(a, 0) - med(c, 0)) > 350:
+def estimate(half, full):
+    low = med(half, 0)
+    high = med(full, 0)
+    if high - low < 650:
         raise CalibrationError('Fan speeds did not settle at distinct levels.')
-    all_samples = a + b + c
+    all_samples = half + full
     if any(s[3] != all_samples[0][3] for s in all_samples):
         raise CalibrationError('Screen brightness changed during the wattage measurement.')
-    matches = matched_power_differences(a, b, c)
+    matches = matched_power_differences(half, full)
     delta = statistics.mean(matches)
     if not .10 <= delta <= 4:
         raise CalibrationError('Fan power difference was not above the noise. No calibration saved.')
@@ -368,40 +362,30 @@ def estimate(a, b, c):
             'apuWatts': round(statistics.mean(x[2] for x in samples), 2),
             'batteryWatts': round(statistics.mean(x[1] + x[2] for x in samples), 2),
         }
-    return {'baselineRpm': round(slow), 'higherRpm': round(fast), 'extraWatts': round(delta, 2),
-            'matchedSamples': len(matches), 'snapshots': {
-                'before': averages(a), 'max': averages(b), 'after': averages(c),
-            }}
+    return {'baselineRpm': round(low), 'higherRpm': round(high), 'extraWatts': round(delta, 2),
+            'baselineKind': 'half', 'matchedSamples': len(matches),
+            'snapshots': {'half': averages(half), 'full': averages(full)}}
 
 def sweep(read, target, take, restore, max_rpm, sleep=time.sleep, monotonic=time.monotonic):
-    first = timed_snapshot(read, sleep, monotonic)
-    if len(first) < MIN_MATCHES:
-        raise CalibrationError('Could not collect enough valid baseline wattage samples; the fan was not overridden.')
-    old = med(first, 0)
-    if not 0 <= old <= 3250:
-        raise CalibrationError('Stock fan speed is too high for a quiet baseline.')
-    if max_rpm - old < 650:
-        raise CalibrationError('Stock maximum is too close to normal fan speed.')
+    half_rpm = round(max_rpm / 2)
+    original = read()
+    if not 0 <= original[0] <= half_rpm:
+        raise CalibrationError('The stock fan is already above half speed. No fan override applied.')
     try:
         take()
-        read()
-        start = monotonic()
+        half_start = monotonic()
+        target(half_rpm)
+        half = timed_snapshot(read, sleep, monotonic, start=half_start, rpm_target=half_rpm)
+        if len(half) < MIN_MATCHES:
+            raise CalibrationError('Not enough readings near half speed during the five-second window.')
+        full_start = monotonic()
         target(max_rpm)
-        high = timed_snapshot(read, sleep, monotonic, start=start, rpm_target=max_rpm)
+        full = timed_snapshot(read, sleep, monotonic, start=full_start, rpm_target=max_rpm)
     finally:
         restore()
-    if len(high) < MIN_MATCHES:
-        raise CalibrationError('Fan did not stay near its stock maximum long enough in the five-second window. No estimate saved.')
-    for _ in range(8):
-        if abs(read()[0]-old)<=350:
-            break
-        sleep(1)
-    else:
-        raise CalibrationError('Normal fan speed did not settle after restoration.')
-    last = timed_snapshot(read, sleep, monotonic)
-    if len(last) < MIN_MATCHES:
-        raise CalibrationError('Could not collect enough valid readings after restoring automatic fan control.')
-    return estimate(first, high, last)
+    if len(full) < MIN_MATCHES:
+        raise CalibrationError('Not enough readings near full speed during the five-second window.')
+    return estimate(half, full)
 
 def write_status(**info):
     tmp=STATE.with_suffix('.tmp')
@@ -514,7 +498,7 @@ def main():
             nonlocal phase
             if not active(STOCK):
                 raise CalibrationError('Stock fan service changed before the sweep.')
-            phase = 'raised-speed test'
+            phase = 'half/full-speed test'
             ctl('stop',STOCK)
         def restore():
             nonlocal phase
