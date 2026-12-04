@@ -21146,15 +21146,13 @@ const AdvancedOptions = () => {
     const deviceName = useDeviceName();
     const isDesktop = useIsDesktop();
     const { advancedState, advancedOptions } = useSelector(getAdvancedOptionsInfoSelector);
-    if (advancedOptions.length === 0) {
-        return null;
-    }
     return (window.SP_REACT.createElement(DeckySection, { title: t('ADVANCED_OPTIONS_TITLE', 'Advanced Options') },
         window.SP_REACT.createElement(ErrorBoundary, { title: "Advanced Options" },
-            window.SP_REACT.createElement(FanPowerCalibration, null),
-            window.SP_REACT.createElement(ReloadPowerCellButton, null),
-            window.SP_REACT.createElement(UpdateAndReloadPowerCell, null),
-            window.SP_REACT.createElement(ArrowToggleButton, { cacheKey: "simpleDeckyTDP.advancedOptionButton", defaultOpen: true }, advancedOptions.map((option, idx) => {
+            window.SP_REACT.createElement(ArrowToggleButton, { cacheKey: "simpleDeckyTDP.advancedOptionButton", defaultOpen: true },
+                window.SP_REACT.createElement(FanPowerCalibration, null),
+                window.SP_REACT.createElement(ReloadPowerCellButton, null),
+                window.SP_REACT.createElement(UpdateAndReloadPowerCell, null),
+                advancedOptions.map((option, idx) => {
                 const { name, type, statePath, defaultValue, description } = option;
                 const value = lodashExports.get(advancedState, statePath, defaultValue);
                 if (isDesktop) {
