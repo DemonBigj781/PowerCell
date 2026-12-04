@@ -1,0 +1,17 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync('dist/index.js', 'utf8');
+const start = source.indexOf('const batteryPresentation =');
+const end = source.indexOf('const fanPowerPresentation =', start);
+assert(start >= 0 && end > start);
+const present = vm.runInNewContext(source.slice(start, end) + '\nbatteryPresentation;');
+assert.equal(present(0, null, 'Not charging', true).detail, 'Plugged in, not charging');
+assert.equal(present(0, null, 'Not charging', false).detail, undefined);
+assert.equal(present(0, null, 'Charging', true).detail, undefined);
+assert.equal(present(0, 'full', 'Not charging', true).text, 'Full');
+assert.equal(present(0, 'empty', 'Not charging', true).text, 'Empty');
+assert.equal(present(null, null, 'Not charging', true).text, 'Unavailable');
+assert.equal(present(2, null, 'Charging', true).color, '#7bdc8d');
+assert.equal(present(-2, null, 'Discharging', false).color, '#ff8b8b');
+console.log('8 battery presentation tests passed');

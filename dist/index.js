@@ -21515,12 +21515,17 @@ const usePowerControlsEnabled = () => {
     const { advancedState } = useSelector(getAdvancedOptionsInfoSelector);
     return advancedState[AdvancedOptionsEnum.ENABLE_POWER_CONTROL];
 };
-const batteryPresentation = (watts, state) => {
+const batteryPresentation = (watts, state, status, acOnline) => {
     if (state === "full") return { text: "Full", direction: "Battery fully charged" };
     if (state === "empty") return { text: "Empty", direction: "Battery at zero percent" };
     if (!Number.isFinite(watts)) return { text: "Unavailable", direction: "Battery reading unavailable" };
     const magnitude = Math.abs(watts).toFixed(2);
-    if (magnitude === "0.00") return { text: "0.00 W", direction: "No net battery draw" };
+    if (magnitude === "0.00") {
+        if (status === "Not charging" && acOnline === true) {
+            return { text: "0.00 W", detail: "Plugged in, not charging", direction: "Plugged in, not charging" };
+        }
+        return { text: "0.00 W", direction: "No net battery draw" };
+    }
     return watts > 0
         ? { text: magnitude + " W", direction: "Charging", color: "#7bdc8d" }
         : { text: magnitude + " W", direction: "Discharging", color: "#ff8b8b" };
@@ -21552,10 +21557,10 @@ const PerformanceReadout = () => {
         };
     }, []);
     const { cpuClockMHz, gpuClockMHz, powerWatts, fps, frameMs, focus,
-        nvmeRatedWatts, batteryNetWatts, batteryState,
+        nvmeRatedWatts, batteryNetWatts, batteryState, batteryStatus, batteryAcOnline,
         internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts, backlightEstimatedWatts } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
-    const battery = batteryPresentation(batteryNetWatts, batteryState);
+    const battery = batteryPresentation(batteryNetWatts, batteryState, batteryStatus, batteryAcOnline);
     return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "CPU Clock", bottomSeparator: "none" }, cpuClockMHz ? `${cpuClockMHz} MHz` : "Unavailable")),
@@ -21569,7 +21574,7 @@ const PerformanceReadout = () => {
                     { title: "Rated power for the detected NVMe state, not live wattage" }, `${nvmeRatedWatts} W`) : "Unavailable")),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "Battery", bottomSeparator: "none" },
-                window.SP_REACT.createElement("span", { style: { color: battery.color }, title: battery.direction, "aria-label": battery.direction + ": " + battery.text }, battery.text))),
+                window.SP_REACT.createElement("span", { style: { color: battery.color }, title: battery.direction, "aria-label": battery.direction + ": " + battery.text }, battery.detail ? battery.text + " · " + battery.detail : battery.text))),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "Internal Fan", bottomSeparator: "none" },
                 Number.isFinite(internalFanRpm) ? `${internalFanRpm} RPM` : "Unavailable")),
