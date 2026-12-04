@@ -21217,43 +21217,44 @@ const OtaUpdates = () => {
         buttonText = t('SYSTEM_INFO_REINSTALL', 'Reinstall Plugin');
     }
     return (window.SP_REACT.createElement(DeckySection, { title: t('SYSTEM_INFO_TITLE', 'System Info') },
-        window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_SYSTEM_LANGUAGE', 'System Language'), bottomSeparator: "none" }, systemLang || "Error: None Found")),
-        window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_INSTALLED_VERSION', 'Installed Version'), bottomSeparator: "none" }, installedVersionNum)),
-        Boolean(latestVersionNum) && (window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_LATEST_VERSION', 'Latest Version'), bottomSeparator: "none" }, latestVersionNum))),
-        Boolean(scalingDriver) && (window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_SCALING_DRIVER', 'Scaling Driver'), bottomSeparator: "none" }, scalingDriver))),
-        Boolean(deviceName) && (window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_DEVICE_NAME', 'Device Name'), bottomSeparator: "none" }, deviceName))),
-        window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_RESET_SETTINGS', 'Reset Plugin Settings'), bottomSeparator: "none" }, t('SYSTEM_INFO_RESET_WARNING', 'WARNING! This permanently deletes your current settings. This will also restart the Steam client, no Steam data will be affected.'))),
-        window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyButton, { onClick: async () => {
-                    setResetSettingsInProgress(true);
-                    await resetSettings();
-                    setResetSettingsInProgress(false);
-                }, style: {
-                    width: "100%",
-                    display: "flex",
-                    justifyContent: "center",
-                    alignItems: "center",
-                }, layout: "below" }, resetSettingsInProgress ? t('SYSTEM_INFO_RESETTING', 'Resetting...') : t('SYSTEM_INFO_DELETE_SETTINGS', 'Delete settings'))),
-        Boolean(latestVersionNum) && (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
+        window.SP_REACT.createElement(ArrowToggleButton, { cacheKey: "powerCell.systemInfoDropdown" },
             window.SP_REACT.createElement(DeckyRow, null,
-                window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_INFO', 'Info'), bottomSeparator: "none" }, isUpdated ? t('SYSTEM_INFO_REINSTALL_TIME', 'Reinstall can take up to 1 minute') : t('SYSTEM_INFO_UPDATE_TIME', 'Update can take up to 1 minute'))),
+                window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_SYSTEM_LANGUAGE', 'System Language'), bottomSeparator: "none" }, systemLang || "Error: None Found")),
+            window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_INSTALLED_VERSION', 'Installed Version'), bottomSeparator: "none" }, installedVersionNum)),
+            Boolean(latestVersionNum) && (window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_LATEST_VERSION', 'Latest Version'), bottomSeparator: "none" }, latestVersionNum))),
+            Boolean(scalingDriver) && (window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_SCALING_DRIVER', 'Scaling Driver'), bottomSeparator: "none" }, scalingDriver))),
+            Boolean(deviceName) && (window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_DEVICE_NAME', 'Device Name'), bottomSeparator: "none" }, deviceName))),
+            window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_RESET_SETTINGS', 'Reset Plugin Settings'), bottomSeparator: "none" }, t('SYSTEM_INFO_RESET_WARNING', 'WARNING! This permanently deletes your current settings. This will also restart the Steam client, no Steam data will be affected.'))),
             window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyButton, { onClick: async () => {
-                        setUpdateInProgress(true);
-                        await otaUpdate();
-                        setUpdateInProgress(false);
+                        setResetSettingsInProgress(true);
+                        await resetSettings();
+                        setResetSettingsInProgress(false);
                     }, style: {
                         width: "100%",
                         display: "flex",
                         justifyContent: "center",
                         alignItems: "center",
-                    }, layout: "below" }, updateInProgress ? t('SYSTEM_INFO_UPDATING', 'Updating...') : buttonText))))));
+                    }, layout: "below" }, resetSettingsInProgress ? t('SYSTEM_INFO_RESETTING', 'Resetting...') : t('SYSTEM_INFO_DELETE_SETTINGS', 'Delete settings'))),
+            Boolean(latestVersionNum) && (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
+                window.SP_REACT.createElement(DeckyRow, null,
+                    window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_INFO', 'Info'), bottomSeparator: "none" }, isUpdated ? t('SYSTEM_INFO_REINSTALL_TIME', 'Reinstall can take up to 1 minute') : t('SYSTEM_INFO_UPDATE_TIME', 'Update can take up to 1 minute'))),
+                window.SP_REACT.createElement(DeckyRow, null,
+                    window.SP_REACT.createElement(DeckyButton, { onClick: async () => {
+                            setUpdateInProgress(true);
+                            await otaUpdate();
+                            setUpdateInProgress(false);
+                        }, style: {
+                            width: "100%",
+                            display: "flex",
+                            justifyContent: "center",
+                            alignItems: "center",
+                        }, layout: "below" }, updateInProgress ? t('SYSTEM_INFO_UPDATING', 'Updating...') : buttonText)))))));
 };
 
 const getOptions$1 = (powerGovernorOptions, simpleLabelsEnabled) => {
