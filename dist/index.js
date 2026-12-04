@@ -21530,7 +21530,7 @@ const PerformanceReadout = () => {
         };
     }, []);
     const { cpuClockMHz, gpuClockMHz, powerWatts, fps, frameMs, focus,
-        nvmePowerState, nvmeRatedWatts, batteryNetWatts, batteryState,
+        nvmeRatedWatts, batteryNetWatts, batteryState,
         internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
     const battery = batteryPresentation(batteryNetWatts, batteryState);
@@ -21542,7 +21542,9 @@ const PerformanceReadout = () => {
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "APU Power", bottomSeparator: "none" }, formatWatts(powerWatts))),
         window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: "NVMe State Rating", bottomSeparator: "none" }, Number.isFinite(nvmeRatedWatts) ? `PS${nvmePowerState}: ${nvmeRatedWatts} W max (estimated)` : "Unavailable")),
+            window.SP_REACT.createElement(DeckyField, { label: "NVMe Estimated Power Usage", bottomSeparator: "none" },
+                Number.isFinite(nvmeRatedWatts) ? window.SP_REACT.createElement("span",
+                    { title: "Rated power for the detected NVMe state, not live wattage" }, `${nvmeRatedWatts} W`) : "Unavailable")),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "Battery", bottomSeparator: "none" },
                 window.SP_REACT.createElement("span", { style: { color: battery.color }, title: battery.direction, "aria-label": battery.direction + ": " + battery.text }, battery.text))),
