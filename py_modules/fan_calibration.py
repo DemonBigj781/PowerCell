@@ -241,19 +241,52 @@ def status():
     except (OSError,ValueError,subprocess.SubprocessError):
         return {'status':'idle'}
 
-def estimate_extra_at_rpm(rpm):
-    if not isinstance(rpm, (int,float)):
+def validate_manual_reference(value):
+    if not isinstance(value, dict):
         return None
+    rpm, watts = value.get('rpm'), value.get('watts')
+    if type(rpm) is not int or not 0 < rpm <= 10000:
+        return None
+    if type(watts) not in (int, float) or not 0 < watts <= 20:
+        return None
+    return {'rpm': rpm, 'watts': watts}
+
+def calibrated_range():
     try:
-        data=json.loads(STATE.read_text())
+        data = json.loads(STATE.read_text())
         if data.get('status') != 'complete':
             return None
-        lo, hi, extra=(data[k] for k in ('baselineRpm','higherRpm','extraWatts'))
-        if not 0 <= lo <= rpm <= hi or hi-lo < 650 or not .1 <= extra <= 4:
-            return None
-        return round(extra*(rpm-lo)/(hi-lo), 2)
-    except (OSError,ValueError,KeyError,TypeError):
+        lo, hi, extra = (data[k] for k in ('baselineRpm', 'higherRpm', 'extraWatts'))
+        if 0 <= lo < hi and hi-lo >= 650 and .1 <= extra <= 4:
+            return lo, hi, extra
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+def estimate_extra_at_rpm(rpm):
+    bounds = calibrated_range()
+    if bounds and isinstance(rpm, (int, float)):
+        lo, hi, extra = bounds
+        if lo <= rpm <= hi:
+            return round(extra * (rpm-lo)/(hi-lo), 2)
+    return None
+
+def estimate_manual_at_rpm(rpm, reference):
+    reference = validate_manual_reference(reference)
+    if not reference or not isinstance(rpm, (int, float)):
         return None
+    # A measured reference is directly usable near the measured speed.
+    if abs(rpm - reference['rpm']) <= 100:
+        return round(reference['watts'], 2)
+    bounds = calibrated_range()
+    if bounds:
+        lo, hi, extra = bounds
+        # Anchor the sweep only if the manual point is within its measured window.
+        if lo <= rpm <= hi and lo <= reference['rpm'] <= hi:
+            slope = extra / (hi-lo)
+            if reference['watts'] + (lo-reference['rpm']) * slope > 0:
+                return round(reference['watts'] + (rpm-reference['rpm']) * slope, 2)
+    return None
 
 def start():
     try:
