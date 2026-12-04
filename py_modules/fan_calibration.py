@@ -15,7 +15,8 @@ STOCK = 'jupiter-fan-control.service'
 UNIT = 'powercell-fan-calibration.service'
 STATE = Path('/run/powercell-fan-calibration/state.json')
 CAP_STATE = STATE.with_name('apu-caps.json')
-CALIBRATION_CAP_UW = 7000000
+CALIBRATION_CAP_UW = 7000000  # Only for recovering from the previous cap-based build.
+CLOCK_STATE = STATE.with_name('apu-clocks.json')
 CAP_LABELS = ('slowPPT', 'fastPPT')
 SYSTEMCTL = '/usr/bin/systemctl'
 APU_LIMIT_W = 12
@@ -90,41 +91,6 @@ def apu_cap_device():
         raise CalibrationError('Could not uniquely identify the Deck APU power caps.')
     return devices[0]
 
-def lock_apu_cap(gpu):
-    if CAP_STATE.exists():
-        restore_apu_cap()
-    device = apu_cap_device()
-    if device.resolve() != gpu.resolve():
-        raise CalibrationError('APU telemetry and cap controls do not match.')
-    cap = []
-    for i in (1, 2):
-        original = number(device / f'power{i}_cap')
-        lower = number(device / f'power{i}_cap_min')
-        upper = number(device / f'power{i}_cap_max')
-        target = min(original, CALIBRATION_CAP_UW)
-        if not 0 < target or not 0 <= lower <= target <= original <= upper:
-            raise CalibrationError('The kernel did not report a usable APU cap range.')
-        cap.append((original, target))
-    # Record the original values before writing either limit, for normal and
-    # service-stop recovery. This directory is owned by the root service.
-    hold = {'device': str(device.resolve()), 'caps': cap}
-    tmp = CAP_STATE.with_suffix('.tmp')
-    tmp.write_text(json.dumps(hold))
-    tmp.replace(CAP_STATE)
-    for i, (original, target) in enumerate(cap, 1):
-        path = device / f'power{i}_cap'
-        if number(path) not in (original, target):
-            raise CalibrationError('The APU cap changed before calibration began.')
-        if number(path) != target:
-            path.write_text(str(target))
-    verify_apu_cap(device, cap)
-    return cap
-
-def verify_apu_cap(gpu, caps):
-    if any(number(gpu / f'power{i}_cap') != target
-           for i, (_, target) in enumerate(caps, 1)):
-        raise CalibrationError('The APU cap changed during calibration. No estimate saved.')
-
 def restore_apu_cap():
     if not CAP_STATE.exists():
         return
@@ -147,9 +113,123 @@ def restore_apu_cap():
                 raise CalibrationError('Could not restore the original APU cap.')
     CAP_STATE.unlink()
 
+def clock_policies():
+    return {p.name: p for p in Path('/sys/devices/system/cpu/cpufreq').glob('policy*')
+            if re.fullmatch(r'policy[0-9]+', p.name)}
+
+def gpu_clock_state(gpu):
+    text_value = text(gpu / 'pp_od_clk_voltage')
+    active = re.search(r'^OD_SCLK:[ \t]*\n0:[ \t]*(\d+)Mhz[ \t]*\n1:[ \t]*(\d+)Mhz',
+                       text_value, re.M | re.I)
+    limits = re.search(r'^SCLK:[ \t]*(\d+)Mhz[ \t]+(\d+)Mhz', text_value, re.M | re.I)
+    mode = text(gpu / 'power_dpm_force_performance_level')
+    if not active or not limits or mode not in ('auto', 'manual'):
+        raise CalibrationError('The GPU clock range or its current mode could not be verified.')
+    low, high = map(int, active.groups())
+    floor, ceiling = map(int, limits.groups())
+    if not 0 < floor <= low <= high <= ceiling:
+        raise CalibrationError('The GPU clock range is outside the reported hardware limits.')
+    return mode, low, high
+
+def write_gpu_range(gpu, low, high):
+    path = gpu / 'pp_od_clk_voltage'
+    for command in (f's 0 {low}', f's 1 {high}', 'c'):
+        path.write_text(command)
+
+def lock_apu_clocks(gpu):
+    if CAP_STATE.exists():
+        restore_apu_cap()
+    if CLOCK_STATE.exists():
+        restore_apu_clocks()
+    device = apu_cap_device()
+    if device.resolve() != gpu.resolve():
+        raise CalibrationError('APU sensors and GPU clock controls do not match.')
+    policies = clock_policies()
+    if not policies:
+        raise CalibrationError('Linux did not expose CPU clock controls.')
+    cpu = {}
+    for name, policy in policies.items():
+        low = number(policy / 'scaling_min_freq')
+        high = number(policy / 'scaling_max_freq')
+        if not 0 < low <= high:
+            raise CalibrationError('Linux did not expose a valid CPU clock range.')
+        cpu[name] = (low, high)
+    mode, low, high = gpu_clock_state(device)
+    target = max(low, min(800, high))
+    held = {'device': str(device.resolve()), 'cpu': cpu, 'gpu': (mode, low, high, target)}
+    tmp = CLOCK_STATE.with_suffix('.tmp')
+    tmp.write_text(json.dumps(held))
+    tmp.replace(CLOCK_STATE)
+    for name, (minimum, maximum) in cpu.items():
+        policy = policies[name]
+        if (number(policy / 'scaling_min_freq'), number(policy / 'scaling_max_freq')) != (minimum, maximum):
+            raise CalibrationError('A CPU clock range changed before the sweep.')
+        if maximum != minimum:
+            (policy / 'scaling_max_freq').write_text(str(minimum))
+    if gpu_clock_state(device) != (mode, low, high):
+        raise CalibrationError('The GPU clock range changed before the sweep.')
+    if mode != 'manual':
+        (device / 'power_dpm_force_performance_level').write_text('manual')
+    if (low, high) != (target, target):
+        write_gpu_range(device, target, target)
+    verify_apu_clocks(device, held)
+    return held
+
+def verify_apu_clocks(gpu, held):
+    policies = clock_policies()
+    for name, (minimum, _) in held['cpu'].items():
+        policy = policies.get(name)
+        if policy is None or (number(policy / 'scaling_min_freq'), number(policy / 'scaling_max_freq')) != (minimum, minimum):
+            raise CalibrationError('A CPU clock limit changed during calibration. No estimate saved.')
+    target = held['gpu'][3]
+    if gpu_clock_state(gpu) != ('manual', target, target):
+        raise CalibrationError('The GPU clock limits changed during calibration. No estimate saved.')
+
+def restore_apu_clocks():
+    if not CLOCK_STATE.exists():
+        return
+    held = json.loads(CLOCK_STATE.read_text())
+    errors = []
+    policies = clock_policies()
+    for name, (minimum, maximum) in held['cpu'].items():
+        try:
+            policy = policies[name]
+            high = policy / 'scaling_max_freq'
+            if maximum != minimum and (number(policy / 'scaling_min_freq'), number(high)) == (minimum, minimum):
+                high.write_text(str(maximum))
+                if number(high) != maximum:
+                    raise OSError('CPU maximum readback failed')
+        except (KeyError, OSError, ValueError):
+            errors.append(name)
+    try:
+        gpu = apu_cap_device()
+        if str(gpu.resolve()) != held['device']:
+            raise CalibrationError('Original GPU no longer matches the clock snapshot.')
+        mode, low, high, target = held['gpu']
+        observed = gpu_clock_state(gpu)
+        # Restore only our temporary values; leave a new external profile alone.
+        if observed in (('manual', target, target), ('manual', low, high)):
+            if observed == ('manual', target, target) and (low, high) != (target, target):
+                write_gpu_range(gpu, low, high)
+            if mode != 'manual':
+                (gpu / 'power_dpm_force_performance_level').write_text(mode)
+            if gpu_clock_state(gpu) != (mode, low, high):
+                raise CalibrationError('GPU range did not restore.')
+    except (CalibrationError, OSError, ValueError):
+        errors.append('GPU')
+    if errors:
+        raise CalibrationError('Could not verify clock restoration: ' + ', '.join(errors))
+    CLOCK_STATE.unlink()
+
+def restore_apu_controls():
+    try:
+        restore_apu_clocks()
+    finally:
+        restore_apu_cap()
+
 def stop_cleanup():
     try:
-        restore_apu_cap()
+        restore_apu_controls()
     finally:
         ctl('--no-block', 'start', STOCK)
 
@@ -406,7 +486,7 @@ def main():
             read_sample(dev)
         except PowerSampleError:
             pass
-        caps = lock_apu_cap(dev[1])
+        clocks = lock_apu_clocks(dev[1])
         phase = 'baseline'
         def take():
             nonlocal phase
@@ -424,7 +504,7 @@ def main():
         def sample_phase():
             nonlocal last_ticks, last_time
             try:
-                verify_apu_cap(dev[1], caps)
+                verify_apu_clocks(dev[1], clocks)
                 sample = read_sample(dev)
                 ticks, now = nvme_busy_ticks(), time.monotonic()
                 activity = storage_load(last_ticks, ticks, now - last_time) if last_time is not None else None
@@ -438,9 +518,9 @@ def main():
         write_status(status='error',message=str(e) if isinstance(e,CalibrationError) else 'Calibration stopped; no result saved.')
     finally:
         try:
-            restore_apu_cap()
+            restore_apu_controls()
         except (CalibrationError, OSError, ValueError):
-            write_status(status='error', message='Could not verify APU cap restoration. The service will retry cleanup.')
+            write_status(status='error', message='Could not verify APU clock restoration. The service will retry cleanup.')
 
 if __name__=='__main__':
     if sys.argv[1:] == ['--restore']:
