@@ -2,6 +2,8 @@
 import glob
 import json
 import os
+import re
+import stat
 from pathlib import Path
 import signal
 import statistics
@@ -18,6 +20,10 @@ MIN_MATCHES = 3
 NVME_ACTIVITY_MATCH = .05
 BASELINE_ATTEMPTS = 12
 WINDOW_SAMPLES = 5
+MAX_WINDOW_SECONDS = 5
+MAX_SAMPLE_INTERVAL = .5
+MAX_RPM_TOLERANCE = 500
+STOCK_FAN_CONFIG = Path('/usr/share/jupiter-fan-control/jupiter-config.yaml')
 
 class CalibrationError(Exception):
     pass
@@ -52,6 +58,19 @@ def sensors():
         return fan, gpu, cpu
     except (KeyError, ValueError, OSError) as e:
         raise CalibrationError('Required fan and APU sensors are unavailable.') from e
+
+def stock_max_fan_rpm(path=STOCK_FAN_CONFIG):
+    # Read the LCD model's stock limit, not a guessed or user-supplied RPM.
+    try:
+        info = path.lstat()
+        if info.st_uid != 0 or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+            raise ValueError()
+        speeds = re.findall(r'^fan_max_speed:[ \t]*(\d+)[ \t]*(?:#.*)?$', text(path), re.M)
+        if len(speeds) != 1 or not 2000 <= int(speeds[0]) <= 8000:
+            raise ValueError()
+        return int(speeds[0])
+    except (ValueError, OSError) as e:
+        raise CalibrationError('Could not verify the stock maximum fan speed. The fan was not overridden.') from e
 
 def check_thermal_safety(temps):
     if max(temps) >= 66000:
@@ -160,12 +179,12 @@ def estimate(a, b, c):
     all_samples = a + b + c
     if any(s[3] != all_samples[0][3] for s in all_samples):
         raise CalibrationError('Screen brightness changed during the wattage measurement.')
-    delta = statistics.median(matched_power_differences(a, b, c))
+    delta = statistics.mean(matched_power_differences(a, b, c))
     if not .10 <= delta <= 4:
         raise CalibrationError('Fan power difference was not above the noise. No calibration saved.')
     return {'baselineRpm': round(slow), 'higherRpm': round(fast), 'extraWatts': round(delta, 2)}
 
-def sweep(read, target, take, restore, sleep=time.sleep):
+def sweep(read, target, take, restore, max_rpm, sleep=time.sleep, monotonic=time.monotonic):
     def window():
         arr=[]
         for _ in range(WINDOW_SAMPLES):
@@ -176,20 +195,27 @@ def sweep(read, target, take, restore, sleep=time.sleep):
     old=med(first,0)
     if not 0 <= old <= 3250:
         raise CalibrationError('Stock fan speed is too high for a quiet baseline.')
-    raise_to=int(max(2400,old+1100))
+    if max_rpm - old < 650:
+        raise CalibrationError('Stock maximum is too close to normal fan speed.')
+    high = []
     try:
         take()
         read()
-        target(raise_to)
-        for _ in range(7):
-            if abs(read()[0]-raise_to)<=300:
+        deadline = monotonic() + MAX_WINDOW_SECONDS
+        target(max_rpm)
+        while monotonic() < deadline:
+            sample = read()
+            remaining = deadline - monotonic()
+            if remaining <= 0:
                 break
-            sleep(1)
-        else:
-            raise CalibrationError('Fan did not reach the test speed.')
-        high=window()
+            # Ignore samples while the fan is still ramping.
+            if abs(sample[0] - max_rpm) <= MAX_RPM_TOLERANCE:
+                high.append(sample)
+            sleep(min(MAX_SAMPLE_INTERVAL, remaining))
     finally:
         restore()
+    if len(high) < MIN_MATCHES:
+        raise CalibrationError('Fan did not stay near its stock maximum long enough in the five-second window. No estimate saved.')
     for _ in range(8):
         if abs(read()[0]-old)<=350:
             break
@@ -237,6 +263,7 @@ def start():
             read_sample(sensors())
         except PowerSampleError:
             pass  # The service can wait briefly without changing fan speed.
+        stock_max_fan_rpm()
         if not active(STOCK):
             raise CalibrationError('Automatic Jupiter fan control must be running first.')
         subprocess.run(['/usr/bin/systemd-run','--quiet','--collect','--unit='+UNIT,
@@ -257,6 +284,7 @@ def main():
     write_status(status='running')
     try:
         dev=sensors()
+        max_rpm = stock_max_fan_rpm()
         if not active(STOCK):
             raise CalibrationError('Stock fan service was not active.')
         phase = 'baseline'
@@ -283,7 +311,7 @@ def main():
                 return (*sample, activity)
             except CalibrationError as e:
                 raise type(e)(f'{phase.capitalize()}: {e}') from e
-        result=sweep(sample_phase,lambda rpm:(dev[0]/'fan1_target').write_text(str(rpm)),take,restore)
+        result=sweep(sample_phase,lambda rpm:(dev[0]/'fan1_target').write_text(str(rpm)),take,restore,max_rpm)
         write_status(status='complete',**result)
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
         write_status(status='error',message=str(e) if isinstance(e,CalibrationError) else 'Calibration stopped; no result saved.')

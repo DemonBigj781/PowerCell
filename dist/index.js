@@ -21058,7 +21058,7 @@ const FanPowerCalibration = () => {
     }, [status.status]);
     const message = status.status === "complete"
         ? `${status.extraWatts} W extra from ${status.baselineRpm} to ${status.higherRpm} RPM. Automatic fan control resumed.`
-        : status.message || (status.status === "running" ? "Comparing wattage at two fan speeds. Keep the Deck unplugged." : "Estimates the fan’s extra watts by comparing total battery draw at similar APU and storage loads. Run unplugged.");
+        : status.message || (status.status === "running" ? "Comparing wattage at two fan speeds. Keep the Deck unplugged." : "Estimates extra fan watts using a five-second stock-max sweep against normal speed. Run unplugged.");
     return window.SP_REACT.createElement(DeckyRow, null,
         window.SP_REACT.createElement(DeckyButton, {
             onClick: async () => {
