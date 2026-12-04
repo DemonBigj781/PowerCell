@@ -21487,7 +21487,9 @@ const usePowerControlsEnabled = () => {
     const { advancedState } = useSelector(getAdvancedOptionsInfoSelector);
     return advancedState[AdvancedOptionsEnum.ENABLE_POWER_CONTROL];
 };
-const batteryPresentation = (watts) => {
+const batteryPresentation = (watts, state) => {
+    if (state === "full") return { text: "Full", direction: "Battery fully charged" };
+    if (state === "empty") return { text: "Empty", direction: "Battery at zero percent" };
     if (!Number.isFinite(watts)) return { text: "Unavailable", direction: "Battery reading unavailable" };
     const magnitude = Math.abs(watts).toFixed(2);
     if (magnitude === "0.00") return { text: "0.00 W", direction: "No net battery draw" };
@@ -21516,10 +21518,10 @@ const PerformanceReadout = () => {
         };
     }, []);
     const { cpuClockMHz, gpuClockMHz, powerWatts, fps, frameMs, focus,
-        nvmePowerState, nvmeRatedWatts, batteryNetWatts,
+        nvmePowerState, nvmeRatedWatts, batteryNetWatts, batteryState,
         pdContractWatts, internalFanRpm, cpuTempC, gpuTempC, fanExtraEstimatedWatts } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
-    const battery = batteryPresentation(batteryNetWatts);
+    const battery = batteryPresentation(batteryNetWatts, batteryState);
     return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "CPU Clock", bottomSeparator: "none" }, cpuClockMHz ? `${cpuClockMHz} MHz` : "Unavailable")),

@@ -197,7 +197,21 @@ def _battery_sample_watts(sample):
   return watts if status == 'Charging' or watts == 0 else -watts
 
 
-def _battery_net_watts():
+def _battery_state(sample):
+  if sample.get('PRESENT') == '0':
+    return None
+  try:
+    capacity = int(sample.get('CAPACITY'))
+  except (TypeError, ValueError):
+    capacity = None
+  if capacity == 0:
+    return 'empty'
+  if capacity == 100 or (capacity is None and sample.get('STATUS') == 'Full'):
+    return 'full'
+  return None
+
+
+def _battery_reading():
   base = '/sys/class/power_supply/BAT1/'
   # Read the kernel's grouped status and measurements before trying individual files.
   # This avoids mismatched charging states when AC is connected or disconnected.
@@ -208,17 +222,22 @@ def _battery_net_watts():
     if sep and key.startswith('POWER_SUPPLY_'):
       sample[key.removeprefix('POWER_SUPPLY_')] = value
   watts = _battery_sample_watts(sample)
-  if watts is not None or sample.get('PRESENT') == '0':
-    return watts
+  if sample.get('PRESENT') == '0':
+    return None, None
+  if watts is not None and 'CAPACITY' in sample:
+    return watts, _battery_state(sample)
   status = _read_text(base + 'status')
   sample = {
     'STATUS': status,
     'PRESENT': _read_text(base + 'present'),
+    'CAPACITY': _read_int(base + 'capacity'),
     'VOLTAGE_NOW': _read_int(base + 'voltage_now'),
     'CURRENT_NOW': _read_int(base + 'current_now'),
     'POWER_NOW': _read_int(base + 'power_now'),
   }
-  return _battery_sample_watts(sample) if status == _read_text(base + 'status') else None
+  if status != _read_text(base + 'status'):
+    return None, None
+  return _battery_sample_watts(sample), _battery_state(sample)
 
 def _pd_contract_watts():
   if _read_int('/sys/class/power_supply/ACAD/online') != 1:
@@ -265,7 +284,9 @@ def get_performance_snapshot():
   gamescope = get_gamescope_stats()
   state = _nvme_reported_state()
   apu = get_package_power_watts()
-  budget = _power_budget(apu, state, _battery_net_watts(), _pd_contract_watts())
+  battery_watts, battery_state = _battery_reading()
+  budget = _power_budget(apu, state, battery_watts, _pd_contract_watts())
+  budget['batteryState'] = battery_state
   thermal = _thermal_readings()
   thermal['fanExtraEstimatedWatts'] = fan_calibration.estimate_extra_at_rpm(thermal.get('internalFanRpm'))
   return {
