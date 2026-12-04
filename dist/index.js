@@ -160,7 +160,6 @@ var AdvancedOptionsEnum;
     AdvancedOptionsEnum["ENABLE_POWER_CONTROL"] = "enablePowercontrol";
     AdvancedOptionsEnum["ENABLE_BACKGROUND_POLLING"] = "enableBackgroundPolling";
     AdvancedOptionsEnum["ENABLE_AUTOMATIC_CPU_MANAGEMENT"] = "enableAutomaticEppManagement";
-    AdvancedOptionsEnum["FORCE_DISABLE_TDP_ON_RESUME"] = "forceDisableTdpOnResume";
     AdvancedOptionsEnum["FORCE_DISABLE_SUSPEND_ACTIONS"] = "forceDisableSuspendActions";
     AdvancedOptionsEnum["USE_PLATFORM_PROFILE"] = "platformProfile";
     AdvancedOptionsEnum["ENABLE_CHARGE_LIMIT"] = "enableChargeLimit";
@@ -198,7 +197,6 @@ const DesktopAdvancedOptions = [
     AdvancedOptionsEnum.ENABLE_POWER_CONTROL,
     AdvancedOptionsEnum.ENABLE_RYZENADJ_UNDERVOLT,
     AdvancedOptionsEnum.RYZENADJ_UNDERVOLT,
-    AdvancedOptionsEnum.FORCE_DISABLE_TDP_ON_RESUME,
     AdvancedOptionsEnum.FORCE_DISABLE_SUSPEND_ACTIONS,
     AdvancedOptionsEnum.ENABLE_BACKGROUND_POLLING,
     AdvancedOptionsEnum.ENABLE_AUTOMATIC_CPU_MANAGEMENT,
@@ -19512,12 +19510,7 @@ const onResume = async () => {
     catch (e) {
         logInfo({ info: `backend onResume error: ${e}` });
     }
-    const restoreProfile = () => {
-        const { advancedState } = getAdvancedOptionsInfoSelector(store.getState());
-        if (!advancedState[AdvancedOptionsEnum.FORCE_DISABLE_TDP_ON_RESUME]) {
-            store.dispatch(resumeAction());
-        }
-    };
+    const restoreProfile = () => store.dispatch(resumeAction());
     // Restore the saved profile after wake and once more after Steam settles.
     setTimeout(restoreProfile, 3500);
     setTimeout(restoreProfile, 10000);
@@ -20458,8 +20451,6 @@ var ja = {
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "最大バッテリー制限を設定",
 	ADVANCED_ENABLE_BACKGROUND_POLLING: "バックグラウンドポーリングを有効化",
 	ADVANCED_ENABLE_BACKGROUND_POLLING_DESC: "ポーリングは数秒ごとにTDPを設定します",
-	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME: "レジューム時のTDP設定を強制無効化",
-	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME_DESC: "スリープモードからのレジューム時にTDP自動設定などを無効化",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "すべてのサスペンドアクションを強制無効化",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "デバイスをスリープモードにする際のサスペンド関連の変更をすべて無効化",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT: "APU Slow Limitを有効化",
@@ -20549,8 +20540,6 @@ var ko = {
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "최대 배터리 제한 설정",
 	ADVANCED_ENABLE_BACKGROUND_POLLING: "백그라운드 폴링 활성화",
 	ADVANCED_ENABLE_BACKGROUND_POLLING_DESC: "폴링은 몇 초마다 TDP를 설정합니다",
-	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME: "절전 모드 해제 시 TDP 설정 강제 비활성화",
-	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME_DESC: "절전 모드 해제 시 TDP 자동 설정 등을 비활성화",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "모든 절전 모드 작업 강제 비활성화",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "장치를 절전 모드로 전환할 때 절전 모드 관련 변경 등을 모두 비활성화",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT: "APU Slow Limit 활성화",
@@ -20668,8 +20657,6 @@ var template = {
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "Set maximum battery limit",
 	ADVANCED_ENABLE_BACKGROUND_POLLING: "Enable Background Polling",
 	ADVANCED_ENABLE_BACKGROUND_POLLING_DESC: "Polling sets TDP every few seconds",
-	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME: "Force Disable TDP on Resume",
-	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME_DESC: "Disable automatic TDP setting on resume from sleep",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "Force Disable All Suspend Actions",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "Disable all suspend-related changes when putting device to sleep",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT: "Enable APU Slow Limit",
@@ -20759,8 +20746,6 @@ var zh = {
 	ADVANCED_SET_CHARGE_LIMIT_DESC: "设置电池最大充电上限",
 	ADVANCED_ENABLE_BACKGROUND_POLLING: "启用后台轮询",
 	ADVANCED_ENABLE_BACKGROUND_POLLING_DESC: "后台轮询会每隔几秒设置一次 TDP",
-	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME: "强制在唤醒时禁用 TDP",
-	ADVANCED_FORCE_DISABLE_TDP_ON_RESUME_DESC: "从睡眠恢复时禁用自动 TDP 设置",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS: "强制禁用所有睡眠动作",
 	ADVANCED_FORCE_DISABLE_SUSPEND_ACTIONS_DESC: "设备进入睡眠时禁用所有相关设置变更",
 	ADVANCED_ENABLE_APU_SLOW_LIMIT: "启用 APU Slow Limit",
