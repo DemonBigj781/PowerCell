@@ -21316,6 +21316,32 @@ const ReloadPowerCellButton = () => {
             },
         }, "Reload PowerCell"));
 };
+const installPowerCellSourceUpdate = callable("install_powercell_source_update");
+const UpdateAndReloadPowerCell = () => {
+    const [busy, setBusy] = SP_REACT.useState(false);
+    const [message, setMessage] = SP_REACT.useState("Temporary GitHub update until PowerCell is in the Decky Plugin Store.");
+    return window.SP_REACT.createElement(DeckyRow, null,
+        window.SP_REACT.createElement(DeckyButton, {
+            layout: "below", description: message, disabled: busy,
+            onClick: async () => {
+                if (busy) return;
+                setBusy(true); setMessage("Checking the PowerCell repository…");
+                try {
+                    const result = await installPowerCellSourceUpdate();
+                    if (result?.status === "updated") {
+                        setMessage(`Updated to ${result.revision}. Reloading PowerCell…`);
+                        await reloadPowerCellInDecky();
+                    } else if (result?.status === "current") {
+                        setMessage(`PowerCell is up to date at ${result.revision}.`);
+                    } else {
+                        setMessage(result?.message || "No update was installed.");
+                    }
+                } catch (error) {
+                    setMessage(error?.message || "Could not update PowerCell.");
+                } finally { setBusy(false); }
+            }
+        }, "Update and Reload PowerCell"));
+};
 const AdvancedOptions = () => {
     const dispatch = useDispatch();
     const deviceName = useDeviceName();
@@ -21330,6 +21356,7 @@ const AdvancedOptions = () => {
             window.SP_REACT.createElement(HardwareLocks, null),
             window.SP_REACT.createElement(FanPowerCalibration, null),
             window.SP_REACT.createElement(ReloadPowerCellButton, null),
+            window.SP_REACT.createElement(UpdateAndReloadPowerCell, null),
             window.SP_REACT.createElement(ArrowToggleButton, { cacheKey: "simpleDeckyTDP.advancedOptionButton", defaultOpen: true }, advancedOptions.map((option, idx) => {
                 const { name, type, statePath, defaultValue, description } = option;
                 const value = lodashExports.get(advancedState, statePath, defaultValue);
