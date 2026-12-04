@@ -21194,9 +21194,13 @@ const FanObservationStatus = () => {
         const timer = window.setInterval(refresh, 2500);
         return () => { mounted = false; window.clearInterval(timer); };
     }, []);
-    const message = status?.status === "complete" ? "Saved"
+    const summary = status?.status === "complete" ? "Saved"
         : status?.status === "running" ? "Observing fan and battery power…"
         : status?.message || "No estimate available";
+    const watts = status?.screenPower?.screenDeltaWatts;
+    const message = Number.isFinite(watts)
+        ? `${summary} · Screen change: ${watts.toFixed(2)} W (est.) at ${status.screenPower.fanRpm} RPM`
+        : summary;
     return window.SP_REACT.createElement(DeckyRow, null,
         window.SP_REACT.createElement(DeckyField, { label: "Fan Calibration", bottomSeparator: "none" }, message));
 };

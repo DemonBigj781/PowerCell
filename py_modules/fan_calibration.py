@@ -7,6 +7,7 @@ import re
 import uuid
 from pathlib import Path
 import signal
+import stat
 import statistics
 import sys
 import subprocess
@@ -16,6 +17,8 @@ STOCK = 'jupiter-fan-control.service'
 UNIT = 'powercell-fan-calibration.service'
 STATE = Path('/run/powercell-fan-calibration/state.json')
 BRIGHTNESS_STATE = STATE.with_name('brightness-restore.json')
+SCREEN_FAN_STATE = STATE.with_name('screen-fan-restore.json')
+STOCK_FAN_CONFIG = Path('/usr/share/jupiter-fan-control/jupiter-config.yaml')
 GENERATION = os.environ.get('POWERCELL_FAN_GENERATION')
 ARMED_FOR_REBOOT = False
 SYSTEMCTL = '/usr/bin/systemctl'
@@ -219,11 +222,11 @@ def estimate(steps):
         'fitEndpoints': [reported(points[0]), reported(points[-1])],
     }
 
-def observe(read, sleep=time.sleep, monotonic=time.monotonic):
+def observe(read, sleep=time.sleep, monotonic=time.monotonic, seconds=RAMP_STEPS):
     start = monotonic()
     steps = []
     previous_level = None
-    for index in range(RAMP_STEPS):
+    for index in range(seconds):
         samples = timed_snapshot(read, sleep, monotonic, start + index * STEP_SECONDS)
         row = average_step(samples)
         if row is None:
@@ -366,8 +369,10 @@ def restore_brightness():
     dev = backlight_device()
     original, target = record.get('original'), record.get('target')
     maximum = number(dev / 'max_brightness')
+    percent = record.get('percent', 50)
     if (str(dev.resolve()) != record.get('device') or type(original) is not int
-            or not 0 <= original <= maximum or target != (maximum + 1) // 2):
+            or not 0 <= original <= maximum or percent not in (35, 50)
+            or target != (maximum * percent + 50) // 100):
         raise CalibrationError('The original screen brightness could not be verified.')
     requested = dev / 'brightness'
     # A user or desktop change wins; never overwrite a new request.
@@ -378,7 +383,51 @@ def restore_brightness():
     BRIGHTNESS_STATE.unlink()
 
 
-def fixed_brightness_observation(read, sleep=time.sleep, monotonic=time.monotonic):
+def estimate_screen_delta(before, after, fan_rpm):
+    # Compare brightness levels only at the same real fan speed, not the
+    # commanded speed. A one-second average also includes APU/storage data.
+    def brightness(row):
+        levels = row['brightness']
+        try:
+            return int(levels[0][1]) if len(levels) == 1 else None
+        except (ValueError, TypeError, IndexError):
+            return None
+    pairs = {}
+    for i, first in enumerate(before):
+        a = brightness(first)
+        if a is None or abs(first['rpm'] - fan_rpm) > 250:
+            continue
+        for j, second in enumerate(after):
+            b = brightness(second)
+            rpm_difference = abs(first['rpm'] - second['rpm'])
+            if (b is None or a == b or rpm_difference > 100 or
+                    abs(second['rpm'] - fan_rpm) > 250 or not comparable_steps(first, second)):
+                continue
+            delta = second['residualWatts'] - first['residualWatts']
+            pairs.setdefault((min(a,b), max(a,b), a < b), []).append((rpm_difference, i, j, delta if b > a else -delta))
+    results = []
+    for (dim, bright, _), entries in pairs.items():
+        seen_before, seen_after = set(), set()
+        deltas, rpms = [], []
+        for _, i, j, delta in sorted(entries):
+            if i in seen_before or j in seen_after:
+                continue
+            seen_before.add(i)
+            seen_after.add(j)
+            deltas.append(delta)
+            rpms.extend((before[i]['rpm'], after[j]['rpm']))
+        if len(deltas) >= 3 and max(deltas) - min(deltas) <= .30:
+            watts = statistics.mean(deltas)
+            if watts >= 0:
+                results.append((len(deltas), bright-dim, {'screenDeltaWatts': round(watts, 2),
+                                'dimLevel': dim, 'brightLevel': bright,
+                                'fanRpm': round(statistics.mean(rpms)), 'matchedSamples': len(deltas)}))
+    if not results:
+        raise CalibrationError('No comparable samples at two brightness levels with the fan near half speed.')
+    return max(results, key=lambda x: (x[0], x[1]))[2]
+
+
+def observe_at_brightness(read, percent=50, seconds=RAMP_STEPS, sleep=time.sleep, monotonic=time.monotonic):
     if not on_battery():
         raise CalibrationError('The 50% screen check requires battery power.')
     if BRIGHTNESS_STATE.exists():
@@ -388,10 +437,10 @@ def fixed_brightness_observation(read, sleep=time.sleep, monotonic=time.monotoni
     maximum, original = number(dev / 'max_brightness'), number(requested)
     if not 0 <= original <= maximum or maximum < 2:
         raise CalibrationError('The backlight did not report a usable brightness range.')
-    target = (maximum + 1) // 2
+    target = (maximum * percent + 50) // 100
     try:
         if original != target:
-            write_state(BRIGHTNESS_STATE, {'device': str(dev.resolve()), 'original': original, 'target': target})
+            write_state(BRIGHTNESS_STATE, {'device': str(dev.resolve()), 'original': original, 'target': target, 'percent': percent})
             if number(requested) != original:
                 BRIGHTNESS_STATE.unlink()
                 raise CalibrationError('The screen brightness changed before the check.')
@@ -400,11 +449,90 @@ def fixed_brightness_observation(read, sleep=time.sleep, monotonic=time.monotoni
         actual = number(dev / 'actual_brightness')
         def guarded_sample():
             if number(requested) != target or number(dev / 'actual_brightness') != actual:
-                raise CalibrationError('Screen brightness changed during the 50% check.')
+                raise CalibrationError('Screen brightness changed during the fixed-brightness check.')
             return read()
-        return estimate(observe(guarded_sample, sleep, monotonic))
+        return observe(guarded_sample, sleep, monotonic, seconds=seconds)
     finally:
         restore_brightness()
+
+
+def stock_fan_max():
+    try:
+        info = STOCK_FAN_CONFIG.lstat()
+        if info.st_uid != 0 or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
+            raise ValueError()
+        matches = re.findall(r'^fan_max_speed:[ \t]*(\d+)[ \t]*(?:#.*)?$', text(STOCK_FAN_CONFIG), re.M)
+        if len(matches) != 1 or not 2000 <= int(matches[0]) <= 8000:
+            raise ValueError()
+        return int(matches[0])
+    except (OSError, ValueError) as e:
+        raise CalibrationError('The stock fan maximum could not be verified.') from e
+
+
+def check_screen_fan_safety(fan, gpu):
+    cpu = []
+    for name in glob.glob('/sys/class/hwmon/hwmon*'):
+        path = Path(name)
+        try:
+            if text(path / 'name') == 'k10temp':
+                cpu.append(number(path / 'temp1_input'))
+        except OSError:
+            continue
+    if (not cpu or max(*cpu, number(gpu / 'temp1_input')) >= 66000
+            or number(fan / 'fan1_fault') or not on_battery()):
+        raise CalibrationError('The screen power test needs safe temperatures, a working fan, and battery power.')
+
+
+def restore_screen_fan():
+    if SCREEN_FAN_STATE.exists():
+        ctl('start', STOCK)
+        if not active(STOCK):
+            raise CalibrationError('Automatic fan control did not resume.')
+        SCREEN_FAN_STATE.unlink()
+
+
+def restore_screen_test():
+    try:
+        restore_brightness()
+    finally:
+        restore_screen_fan()
+
+
+def screen_power_check(dev, read, sleep=time.sleep, monotonic=time.monotonic):
+    fan, gpu = dev
+    target = round(stock_fan_max() / 2)
+    if not active(STOCK) or max(number(fan / 'fan1_input'), number(fan / 'fan1_target')) > target:
+        raise CalibrationError('Half speed is below what automatic cooling currently needs.')
+    check_screen_fan_safety(fan, gpu)
+    backlight = backlight_device()
+    original_level = number(backlight / 'brightness')
+    maximum = number(backlight / 'max_brightness')
+    if maximum < 2 or not 0 <= original_level <= maximum:
+        raise CalibrationError('The backlight did not report a usable brightness range.')
+    next_percent = 35 if abs(original_level * 100 / maximum - 50) < 10 else 50
+    try:
+        SCREEN_FAN_STATE.touch()
+        ctl('stop', STOCK)
+        (fan / 'fan1_target').write_text(str(target))
+        for _ in range(16):
+            check_screen_fan_safety(fan, gpu)
+            if abs(number(fan / 'fan1_input') - target) <= 250:
+                break
+            sleep(.25)
+        else:
+            raise CalibrationError('The fan did not settle near half speed.')
+        def guarded():
+            check_screen_fan_safety(fan, gpu)
+            if number(fan / 'fan1_input') < target - 500:
+                raise CalibrationError('The fan fell below the screen test speed.')
+            return read()
+        before = observe(guarded, sleep, monotonic, seconds=5)
+        if number(backlight / 'brightness') != original_level:
+            raise CalibrationError('Screen brightness changed before the second screen sample.')
+        after = observe_at_brightness(guarded, next_percent, seconds=5, sleep=sleep, monotonic=monotonic)
+        return estimate_screen_delta(before, after, target)
+    finally:
+        restore_screen_test()
 
 
 def start():
@@ -417,10 +545,10 @@ def start():
         if not on_battery() or not active(STOCK):
             return {'status': 'waiting'}
         subprocess.run(['/usr/bin/systemd-run','--quiet','--collect','--unit='+UNIT,
-                        '--property=RuntimeMaxSec=55s','--property=TimeoutStopSec=5s',
+                        '--property=RuntimeMaxSec=65s','--property=TimeoutStopSec=5s',
                         '--property=RuntimeDirectory=powercell-fan-calibration',
                         '--property=RuntimeDirectoryPreserve=yes',
-                        '--property=ExecStopPost=/usr/bin/python3 -I -B ' + json.dumps(str(Path(__file__).resolve())) + ' --restore-brightness',
+                        '--property=ExecStopPost=/usr/bin/python3 -I -B ' + json.dumps(str(Path(__file__).resolve())) + ' --restore-screen-test',
                         '--setenv=DECKY_PLUGIN_SETTINGS_DIR=' + os.environ['DECKY_PLUGIN_SETTINGS_DIR'],
                         '--setenv=POWERCELL_FAN_GENERATION=' + GENERATION,
                         '/usr/bin/python3','-I','-B',str(Path(__file__).resolve())],
@@ -459,7 +587,7 @@ def main():
             return (*sample, activity)
         last_error, passive = None, None
         points = []
-        for _ in range(3):
+        for _ in range(2):
             points.extend(observe(sample_phase))
             try:
                 passive = estimate(points)
@@ -469,23 +597,33 @@ def main():
         screen_result = None
         screen_error = None
         try:
-            screen_result = fixed_brightness_observation(sample_phase)
+            if passive is None:
+                screen_result = estimate(observe_at_brightness(sample_phase))
         except (CalibrationError, OSError, ValueError) as e:
             if BRIGHTNESS_STATE.exists():
                 raise  # The stop hook retries, and we must not report success.
             screen_error = str(e)
-        result = screen_result or passive
+        screen_delta, reverse_error = None, None
+        try:
+            screen_delta = screen_power_check(dev, sample_phase)
+        except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
+            if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
+                raise  # Let the independent systemd stop hook retry restoration.
+            reverse_error = str(e)
+        result = passive or screen_result
         if result is None:
-            raise CalibrationError(screen_error or str(last_error) or 'No usable fan estimate.')
+            write_state(curve_path(), {'status': 'error', 'generation': GENERATION,
+                        'message': screen_error or str(last_error) or 'No usable fan estimate.',
+                        'screenPower': screen_delta, 'screenPowerMessage': reverse_error})
+            return
         write_state(curve_path(), {'status': 'complete', 'generation': GENERATION, **result,
-                    'screenCheck': 'complete' if screen_result else 'unavailable',
-                    'screenCheckMessage': screen_error})
+                    'screenPower': screen_delta, 'screenPowerMessage': reverse_error})
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
         write_state(curve_path(), {'status': 'error', 'generation': GENERATION, 'message':
                     str(e) if isinstance(e, CalibrationError) else 'Fan observation stopped; no estimate saved.'})
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--restore-brightness']:
-        restore_brightness()
+    if sys.argv[1:] == ['--restore-screen-test']:
+        restore_screen_test()
     else:
         main()
