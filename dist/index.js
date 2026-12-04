@@ -21113,30 +21113,6 @@ const UpdateAndReloadPowerCell = () => {
         }, "Update and Reload PowerCell"));
 };
 const getFanSupply = callable("get_fan_supply");
-const FanPowerReference = () => {
-    const [supply, setSupply] = SP_REACT.useState(null);
-    const [calibration, setCalibration] = SP_REACT.useState(null);
-    SP_REACT.useEffect(() => {
-        let mounted = true;
-        getFanSupply().then(next => { if (mounted) setSupply(next); }).catch(() => {});
-        const refresh = () => getFanCalibrationStatus().then(next => {
-            if (mounted) setCalibration(next);
-        }).catch(() => {});
-        refresh();
-        const timer = window.setInterval(refresh, 1500);
-        return () => { mounted = false; window.clearInterval(timer); };
-    }, []);
-    const hasEstimate = calibration?.status === "complete" && Number.isFinite(calibration.higherRpm)
-        && Number.isFinite(calibration.cubicModelAtFullWatts);
-    return window.SP_REACT.createElement(DeckySection, { title: "Fan Power" },
-        window.SP_REACT.createElement(ArrowToggleButton, { cacheKey: "powerCell.fanPowerReferenceDropdown" },
-            window.SP_REACT.createElement(DeckyRow, null, window.SP_REACT.createElement(DeckyField, { label: "Detected fan supply", bottomSeparator: "none" },
-                Number.isFinite(supply?.volts) ? `${supply.volts.toFixed(2)} V${Number.isFinite(supply.watts) ? ` · ${supply.watts.toFixed(2)} W (sensor sample)` : ""}` : "Unknown · no identified fan voltage sensor")),
-            window.SP_REACT.createElement(DeckyRow, null, window.SP_REACT.createElement(DeckyField, { label: "Calibration estimate", bottomSeparator: "none" },
-                hasEstimate ? `${calibration.cubicModelAtFullWatts.toFixed(2)} W at ${calibration.higherRpm} observed RPM`
-                    : calibration?.status === "running" ? "Observing fan power…" : calibration?.message || "No estimate available"))));
-};
-
 const AdvancedOptions = () => {
     const dispatch = useDispatch();
     const deviceName = useDeviceName();
@@ -21145,7 +21121,6 @@ const AdvancedOptions = () => {
     return (window.SP_REACT.createElement(DeckySection, { title: t('ADVANCED_OPTIONS_TITLE', 'Advanced Options') },
         window.SP_REACT.createElement(ErrorBoundary, { title: "Advanced Options" },
             window.SP_REACT.createElement(ArrowToggleButton, { cacheKey: "simpleDeckyTDP.advancedOptionButton", defaultOpen: true },
-                window.SP_REACT.createElement(FanPowerReference, null),
                 window.SP_REACT.createElement(ReloadPowerCellButton, null),
                 window.SP_REACT.createElement(UpdateAndReloadPowerCell, null),
                 advancedOptions.map((option, idx) => {
@@ -21194,6 +21169,7 @@ const AdvancedOptions = () => {
 
 const OtaUpdates = () => {
     const [latestVersionNum, setLatestVersionNum] = SP_REACT.useState("");
+    const [fanSupply, setFanSupply] = SP_REACT.useState(null);
     const [updateInProgress, setUpdateInProgress] = SP_REACT.useState(false);
     const [resetSettingsInProgress, setResetSettingsInProgress] = SP_REACT.useState(false);
     const installedVersionNum = useSelector(getInstalledVersionNumSelector);
@@ -21214,6 +21190,11 @@ const OtaUpdates = () => {
         };
         fn();
     }, []);
+    SP_REACT.useEffect(() => {
+        let mounted = true;
+        getFanSupply().then(next => { if (mounted) setFanSupply(next); }).catch(() => {});
+        return () => { mounted = false; };
+    }, []);
     let buttonText = `${t('SYSTEM_INFO_UPDATE_TO', 'Update to')} ${latestVersionNum}`;
     if (isUpdated) {
         buttonText = t('SYSTEM_INFO_REINSTALL', 'Reinstall Plugin');
@@ -21226,6 +21207,9 @@ const OtaUpdates = () => {
                 window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_INSTALLED_VERSION', 'Installed Version'), bottomSeparator: "none" }, installedVersionNum)),
             Boolean(latestVersionNum) && (window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_LATEST_VERSION', 'Latest Version'), bottomSeparator: "none" }, latestVersionNum))),
+            window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(DeckyField, { label: "Detected Fan Supply", bottomSeparator: "none" },
+                    Number.isFinite(fanSupply?.volts) ? `${fanSupply.volts.toFixed(2)} V` : "Unknown")),
             Boolean(scalingDriver) && (window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_SCALING_DRIVER', 'Scaling Driver'), bottomSeparator: "none" }, scalingDriver))),
             window.SP_REACT.createElement(DeckyRow, null,
@@ -21501,6 +21485,9 @@ const batteryPresentation = (watts, state) => {
         ? { text: magnitude + " W", direction: "Charging", color: "#7bdc8d" }
         : { text: magnitude + " W", direction: "Discharging", color: "#ff8b8b" };
 };
+const fanPowerPresentation = (measured, estimated) =>
+    Number.isFinite(measured) ? `${measured.toFixed(2)} W (sensor)`
+        : Number.isFinite(estimated) ? `${estimated.toFixed(2)} W (est.)` : "Unavailable";
 const PerformanceReadout = () => {
     const [snapshot, setSnapshot] = SP_REACT.useState({});
     // Use the running game, not the profile selected by the per-game toggle.
@@ -21526,7 +21513,7 @@ const PerformanceReadout = () => {
     }, []);
     const { cpuClockMHz, gpuClockMHz, powerWatts, fps, frameMs, focus,
         nvmePowerState, nvmeRatedWatts, batteryNetWatts, batteryState,
-        pdContractWatts, internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts } = snapshot || {};
+        pdContractWatts, internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
     const battery = batteryPresentation(batteryNetWatts, batteryState);
     return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
@@ -21544,7 +21531,11 @@ const PerformanceReadout = () => {
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "USB-C Contract (limit)", bottomSeparator: "none" }, formatWatts(pdContractWatts))),
         window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: "Internal Fan", bottomSeparator: "none" }, Number.isFinite(internalFanRpm) ? `${internalFanRpm} RPM${Number.isFinite(fanModelEstimatedWatts) ? " · " + fanModelEstimatedWatts.toFixed(2) + " W fan (est.)" : ""}` : "Unavailable")),
+            window.SP_REACT.createElement(DeckyField, { label: "Internal Fan", bottomSeparator: "none" },
+                Number.isFinite(internalFanRpm) ? `${internalFanRpm} RPM` : "Unavailable")),
+        window.SP_REACT.createElement(DeckyRow, null,
+            window.SP_REACT.createElement(DeckyField, { label: "Fan Power", bottomSeparator: "none" },
+                fanPowerPresentation(fanMeasuredWatts, fanModelEstimatedWatts))),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "CPU / GPU Temperature", bottomSeparator: "none" }, `${Number.isFinite(cpuTempC) ? cpuTempC + " °C" : "—"} / ${Number.isFinite(gpuTempC) ? gpuTempC + " °C" : "—"}`)),
         window.SP_REACT.createElement(HardwareLimits, null),

@@ -322,6 +322,8 @@ def get_performance_snapshot():
   budget['batteryState'] = battery_state
   thermal = _thermal_readings()
   thermal['fanModelEstimatedWatts'] = fan_calibration.estimate_model_at_rpm(thermal.get('internalFanRpm'))
+  fan_supply = read_fan_supply() or {}
+  thermal['fanMeasuredWatts'] = fan_supply.get('watts')
   return {
     **budget,
     **thermal,
