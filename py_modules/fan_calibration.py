@@ -33,11 +33,18 @@ STEP_SECONDS = 1
 SAMPLE_INTERVAL = .1
 CALIBRATION_LEVELS = (20, 40, 60, 80, 100)
 NORMALIZATION_SECONDS = 1
+MAX_SETTLE_SECONDS = 3
+READY_READINGS = 3
+STABLE_RPM_SPREAD = 100
 FAN_PASSES = 3
 BACKLIGHT_PASSES = 4
 OBSERVATION_RUNTIME_SECONDS = 155
 
 class CalibrationError(Exception):
+    pass
+
+
+class CalibrationInterrupted(CalibrationError):
     pass
 
 
@@ -767,41 +774,70 @@ class UnsettledWindow(CalibrationError):
 
 
 def sample_calibration_pass(configure, sensors_ready, read, sleep=time.sleep,
-                            monotonic=time.monotonic, on_window=None):
-    # Apply, normalize for one full second, then sample for one second.
-    # Missing or changed readings are discarded without extending the slot.
-    def monitor_until(index, until):
-        for _ in range(12):
-            remaining = until - monotonic()
-            if remaining <= 0:
-                return
-            sensors_ready(index)  # Also checks temperature and power source.
-            sleep(min(SAMPLE_INTERVAL, remaining))
-        remaining = until - monotonic()
-        if remaining > 0:
-            sleep(remaining)
+                            monotonic=time.monotonic, on_window=None, retried=None):
+    # Each reading of readiness enforces thermal and power-source safety.
+    # Don't start the measurement until the actual RPM/backlight stabilize.
+    if retried is None:
+        retried = set()
+
+    def settle(index):
+        start = monotonic()
+        deadline = start + MAX_SETTLE_SECONDS
+        recent = []
+        for tick in range(round(MAX_SETTLE_SECONDS / SAMPLE_INTERVAL) + 1):
+            remaining = min(deadline, start + tick * SAMPLE_INTERVAL) - monotonic()
+            if remaining > 0:
+                sleep(remaining)
+            if monotonic() > deadline:
+                break
+            ready = sensors_ready(index)
+            now = monotonic()
+            if now > deadline:
+                break
+            if ready is None:
+                recent.clear()
+                continue
+            recent = (recent + [(now, ready)])[-READY_READINGS:]
+            if (now >= start + NORMALIZATION_SECONDS and len(recent) == READY_READINGS
+                    and now - recent[0][0] >= (READY_READINGS - 1) * SAMPLE_INTERVAL - .001
+                    and all(light == ready[0] for _, (light, _) in recent)
+                    and max(rpm for _, (_, rpm) in recent) - min(rpm for _, (_, rpm) in recent)
+                        <= STABLE_RPM_SPREAD):
+                return ready
+        return None
+
+    def measure(index):
+        configure(index)
+        anchor = settle(index)
+        if anchor is None:
+            return None
+        light, rpm = anchor
+        speeds = [rpm]
+        def sample():
+            ready = sensors_ready(index)
+            if ready is None or ready[0] != light:
+                raise UnsettledWindow()
+            row = read()
+            speeds.extend((ready[1], row[0]))
+            if row[3] != (light,) or max(speeds) - min(speeds) > STABLE_RPM_SPREAD:
+                raise UnsettledWindow()
+            return row
+        try:
+            result = average_step(timed_snapshot(sample, sleep, monotonic, monotonic()))
+            final = sensors_ready(index)
+            if (final is not None and final[0] == light
+                    and max(*speeds, final[1]) - min(*speeds, final[1]) <= STABLE_RPM_SPREAD):
+                return result
+        except UnsettledWindow:
+            pass
+        return None
 
     rows = []
     for index in range(len(CALIBRATION_LEVELS)):
-        configure(index)
-        sample_at = monotonic() + NORMALIZATION_SECONDS
-        end = sample_at + STEP_SECONDS
-        monitor_until(index, sample_at)
-        anchor = sensors_ready(index)
-        def sample():
-            if sensors_ready(index) != anchor:
-                raise UnsettledWindow()
-            row = read()
-            if row[3] != (anchor,):
-                raise UnsettledWindow()
-            return row
-        row = None
-        if anchor is not None and monotonic() < end:
-            try:
-                row = average_step(timed_snapshot(sample, sleep, monotonic, sample_at))
-            except UnsettledWindow:
-                pass
-        monitor_until(index, end)
+        row = measure(index)
+        if row is None and index not in retried:
+            retried.add(index)
+            row = measure(index)
         rows.append(row)
         if row is not None and on_window is not None:
             on_window()
@@ -823,12 +859,17 @@ def fan_power_check(dev, read, sleep=time.sleep, monotonic=time.monotonic, on_wi
 
         def ready(index):
             check_screen_fan_safety(fan, gpu, ceilings[index])
-            return light_state(brightness) if abs(number(fan / 'fan1_input') - targets[index]) <= 250 else None
+            rpm = number(fan / 'fan1_input')
+            light = light_state(brightness)
+            return (light, rpm) if light is not None and abs(rpm - targets[index]) <= 250 else None
 
         last_error = None
+        retried = set()
         for _ in range(FAN_PASSES):
             windows.extend(row for row in sample_calibration_pass(configure, ready, read, sleep,
-                                                                  monotonic, on_window) if row is not None)
+                                                                  monotonic, on_window, retried) if row is not None)
+            if not windows:
+                raise PowerFitError('No fan levels settled long enough to measure.')
             try:
                 result = estimate(windows)
                 return {**result, 'fanPercentLevels': list(CALIBRATION_LEVELS), 'fixedBrightnessPercent': brightness}
@@ -885,16 +926,20 @@ def screen_power_check(dev, read, sleep=time.sleep, monotonic=time.monotonic, on
                         raise CalibrationError('Fan-off fallback skipped because Auto needs cooling.')
                 elif abs(actual - target) > 250:
                     return None
-                return light_state(CALIBRATION_LEVELS[index])
+                light = light_state(CALIBRATION_LEVELS[index])
+                return (light, actual) if light is not None else None
 
             if fan_off:
                 ready(0)
             last_error = None
+            retried = set()
             for _ in range(BACKLIGHT_PASSES):
-                rows = sample_calibration_pass(configure, ready, read, sleep, monotonic, on_window)
+                rows = sample_calibration_pass(configure, ready, read, sleep, monotonic, on_window, retried)
                 for bucket, row in zip(windows, rows):
                     if row is not None:
                         bucket.append(row)
+                if not any(windows):
+                    raise PowerFitError('No brightness levels settled long enough to measure.')
                 try:
                     result = fit_backlight_sweep(windows, target)
                     return {**result, 'backlightPercentRange': list(CALIBRATION_LEVELS),
@@ -973,7 +1018,7 @@ async def observe_at_startup():
 
 def main():
     def interrupted(*_):
-        raise CalibrationError('Fan observation was interrupted.')
+        raise CalibrationInterrupted('Calibration was interrupted.')
     signal.signal(signal.SIGTERM, interrupted)
     previous = matching_record()
     retry = os.environ.get('POWERCELL_FAN_RETRY') == '1'
@@ -983,6 +1028,7 @@ def main():
                     ('status', 'generation', 'message', 'screenPower', 'screenPowerMessage', 'screenFallbackMessage')}
                     if previous.get('status') == 'complete' else None)
     previous_screen = previous.get('screenPower')
+    result, screen_delta = previous_fan, previous_screen
     try:
         dev = sensors()
         if not active(STOCK) or not on_battery():
@@ -997,7 +1043,6 @@ def main():
             activity = storage_load(last_ticks, ticks, now-last_time) if last_time is not None else None
             last_ticks, last_time = ticks, now
             return (*sample, activity)
-        result = previous_fan
         fan_error = None
         fan_fallback = screen_fallback = False
         fan_fallback_note = screen_fallback_note = None
@@ -1006,17 +1051,17 @@ def main():
                 fan_window = track_calibration_phase(run_state, 'fan', FAN_PASSES * len(CALIBRATION_LEVELS))
                 result = fan_power_check(dev, sample_phase, on_window=fan_window)
             except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
-                if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
+                if isinstance(e, CalibrationInterrupted) or BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
                     raise
                 fan_error = str(e)
                 fan_fallback = isinstance(e, (PowerFitError, BrightnessHoldError))
-        screen_delta, reverse_error = previous_screen, None
+        reverse_error = None
         if screen_delta is None:
             try:
                 screen_window = track_calibration_phase(run_state, 'backlight', BACKLIGHT_PASSES * len(CALIBRATION_LEVELS))
                 screen_delta = screen_power_check(dev, sample_phase, on_window=screen_window)
             except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
-                if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
+                if isinstance(e, CalibrationInterrupted) or BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
                     raise  # Let the independent systemd stop hook retry restoration.
                 reverse_error = str(e)
                 screen_fallback = isinstance(e, PowerFitError)
@@ -1028,7 +1073,7 @@ def main():
                 fan_window = track_calibration_phase(run_state, 'fan', FAN_PASSES * len(CALIBRATION_LEVELS))
                 result = fan_power_check(dev, sample_phase, on_window=fan_window, brightness=0)
             except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
-                if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
+                if isinstance(e, CalibrationInterrupted) or BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
                     raise
                 fan_fallback_note = str(e)
         if screen_delta is None and screen_fallback:
@@ -1037,7 +1082,7 @@ def main():
                 screen_delta = screen_power_check(dev, sample_phase, on_window=screen_window, fan_off=True)
                 reverse_error = None
             except (CalibrationError, OSError, ValueError, subprocess.SubprocessError) as e:
-                if BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
+                if isinstance(e, CalibrationInterrupted) or BRIGHTNESS_STATE.exists() or SCREEN_FAN_STATE.exists():
                     raise
                 screen_fallback_note = str(e)
 
@@ -1052,12 +1097,12 @@ def main():
                     'screenFallbackMessage': screen_fallback_note})
     except (CalibrationError,OSError,ValueError,subprocess.SubprocessError) as e:
         message = str(e) if isinstance(e, CalibrationError) else 'Calibration stopped; no new estimate saved.'
-        if previous_fan:
-            write_state(curve_path(), {'status': 'complete', 'generation': GENERATION, **previous_fan,
-                        'screenPower': previous_screen, 'screenPowerMessage': message})
+        if result:
+            write_state(curve_path(), {'status': 'complete', 'generation': GENERATION, **result,
+                        'screenPower': screen_delta, 'screenPowerMessage': None if screen_delta else message})
         else:
             write_state(curve_path(), {'status': 'error', 'generation': GENERATION,
-                        'message': message, 'screenPower': previous_screen})
+                        'message': message, 'screenPower': screen_delta})
 
 if __name__ == '__main__':
     if sys.argv[1:] == ['--restore-screen-test']:

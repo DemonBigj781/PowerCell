@@ -291,23 +291,73 @@ class BacklightCalibrationTest(unittest.TestCase):
         self.assertEqual(calls, [('fan', 100), ('screen', False), ('fan', 0), ('screen', True)])
         self.assertEqual(cal.read_state(result_path)['status'], 'complete')
 
-    def test_each_measurement_starts_one_full_second_after_settings_are_applied(self):
+    def test_uncertain_level_waits_to_settle_and_measurement_has_its_own_second(self):
         elapsed, sleep, clock = self.clock()
         applied, observations = [], []
         def configure(index):
-            sleep(.015)  # Time spent writing the setting is not normalization.
-            applied.append(elapsed[0])
+            sleep(.015)
+            applied.append((index, elapsed[0]))
         def ready(index):
-            return ((self.dev.name, str(index)) if index != 2 else None)
+            age = elapsed[0] - applied[-1][1]
+            if index == 2 and age < 1.5:
+                return ((self.dev.name, str(int(age * 10))), 1500 + int(age * 500))
+            return ((self.dev.name, str(index)), 1500)
         def read():
-            index = len(applied) - 1
-            observations.append((index, elapsed[0]))
+            index, start = applied[-1]
+            observations.append((index, elapsed[0] - start))
             return (1500, 2.0, 5.0, ((self.dev.name, str(index)),), None)
-        result = cal.sample_calibration_pass(configure, ready, read, sleep, clock)
-        self.assertTrue(observations)
-        self.assertTrue(all(applied[i]+1 <= t < applied[i]+2 for i, t in observations))
-        self.assertEqual([i for i, row in enumerate(result) if row is not None], [0, 1, 3, 4])
-        self.assertAlmostEqual(elapsed[0], 10.075)
+        rows = cal.sample_calibration_pass(configure, ready, read, sleep, clock)
+        self.assertEqual([i for i, _ in applied], list(range(5)))
+        self.assertTrue(all(row and row['samples'] == 10 for row in rows))
+        self.assertTrue(all(age >= .999 for _, age in observations))
+        delayed = [age for index, age in observations if index == 2]
+        self.assertGreaterEqual(min(delayed), 1.69)
+        self.assertAlmostEqual(max(delayed) - min(delayed), .9)
+
+    def test_only_bad_windows_are_retried_and_persistent_failure_is_bounded(self):
+        _, sleep, clock = self.clock()
+        applied, observed = [], []
+        retried = set()
+        def configure(index):
+            applied.append(index)
+        def ready(index):
+            if index == 3:
+                return None
+            return ((self.dev.name, str(index)), 1500)
+        def read():
+            index = applied[-1]
+            rpm = 1700 if index == 1 and applied.count(1) == 1 else 1500
+            return (rpm, 2.0, 5.0, ((self.dev.name, str(index)),), None)
+        args = configure, ready, read, sleep, clock, lambda: observed.append(applied[-1]), retried
+        rows = cal.sample_calibration_pass(*args)
+        self.assertEqual(applied, [0, 1, 1, 2, 3, 3, 4])
+        self.assertEqual(observed, [0, 1, 2, 4])
+        self.assertIsNone(rows[3])
+        cal.sample_calibration_pass(*args)
+        self.assertEqual(applied[-5:], list(range(5)))
+
+    def test_retry_only_runs_the_failed_component(self):
+        result_path = self.root / 'calibration.json'
+        for previous, expected in [
+            ({'status': 'complete', 'baselineRpm': 1460, 'screenPowerMessage': 'Failed'}, 'screen'),
+            ({'status': 'error', 'screenPower': {'screenDeltaWatts': .5}}, 'fan'),
+        ]:
+            with self.subTest(expected=expected), \
+                 patch.dict(cal.os.environ, {'POWERCELL_FAN_RETRY': '1'}), \
+                 patch.object(cal, 'GENERATION', 'a'*32), patch.object(cal, 'curve_path', return_value=result_path), \
+                 patch.object(cal, 'active', side_effect=lambda unit: unit == cal.STOCK), \
+                 patch.object(cal, 'sensors', return_value=(self.fan, self.root)), \
+                 patch.object(cal.signal, 'signal'), patch.object(cal, 'write_status'), \
+                 patch.object(cal, 'fan_power_check', return_value={'baselineRpm': 1460}) as fan, \
+                 patch.object(cal, 'screen_power_check', return_value={'screenDeltaWatts': .5}) as screen:
+                cal.write_state(result_path, {**previous, 'generation': 'a'*32})
+                cal.main()
+                self.assertEqual(fan.call_count, int(expected == 'fan'))
+                self.assertEqual(screen.call_count, int(expected == 'screen'))
+                result = cal.read_state(result_path)
+                self.assertEqual(result['status'], 'complete')
+                self.assertEqual(result['baselineRpm'], 1460)
+                self.assertEqual(result['screenPower']['screenDeltaWatts'], .5)
 
     def test_brightness_restores_on_interrupted_transition(self):
         with cal.backlight_sequence() as (set_level, _):
