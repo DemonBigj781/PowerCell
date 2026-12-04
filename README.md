@@ -31,7 +31,8 @@ CPU clock changes are applied and persisted for the active profile immediately.
 ## Hardware Locks
 
 On Steam Deck, **Advanced Options > Hardware Locks** shows the TDP and CPU
-ceilings reported by Linux, or the 15 W and 3500 MHz fallbacks if unavailable.
+ceilings reported by Linux. TDP falls back to 15 W; the CPU falls back to
+3500 MHz only on the Steam Deck LCD (Jupiter).
 These ceilings do not raise lower profile settings. The GPU lock remains manual.
 
 ## Telemetry

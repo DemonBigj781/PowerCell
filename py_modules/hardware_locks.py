@@ -82,6 +82,12 @@ def _detect_deck_tdp_max():
   return min(caps) if caps else None
 
 
+def _is_lcd_deck():
+  dmi = '/sys/class/dmi/id/'
+  return (_read_label(dmi + 'product_name') == 'Jupiter'
+          and _read_label(dmi + 'board_name') == 'Jupiter')
+
+
 def detect_hardware_limits():
   detected_tdp_max = _detect_deck_tdp_max()
 
@@ -139,17 +145,17 @@ def normalize_detected_limits(limits):
 
   for domain, stock_maximum in STOCK_LIMITS.items():
     raw = (limits or {}).get(domain, {})
-    detected_maximum = raw.get('detectedMaximum', stock_maximum)
+    detected_maximum = raw.get('detectedMaximum')
     if not _is_number(detected_maximum) or detected_maximum <= 0 or (domain == 'gpu' and detected_maximum < stock_maximum):
-      detected_maximum = stock_maximum
+      detected_maximum = stock_maximum if domain != 'cpu' or _is_lcd_deck() else None
     minimum = raw.get('minimum', defaults[domain]['minimum'])
     if not _is_number(minimum) or minimum <= 0:
       minimum = defaults[domain]['minimum']
     extended_available = raw.get(
       'extendedAvailable',
-      detected_maximum > stock_maximum,
+      detected_maximum is not None and detected_maximum > stock_maximum,
     )
-    extended_available = bool(extended_available and detected_maximum > stock_maximum)
+    extended_available = bool(extended_available and detected_maximum is not None and detected_maximum > stock_maximum)
 
     normalized[domain] = {
       'minimum': minimum,
@@ -269,7 +275,7 @@ def apply_hardware_lock_ceilings(profile, locks, detected_limits=None):
 
   cpu_ceiling = limits['cpu']['detectedMaximum']
   profile_max = effective.get('maxCpuFrequency')
-  if _is_number(profile_max):
+  if _is_number(profile_max) and cpu_ceiling is not None:
     maximum = min(profile_max, cpu_ceiling)
     minimum = effective.get('minCpuFrequency')
     if _is_number(minimum) and minimum > maximum:
