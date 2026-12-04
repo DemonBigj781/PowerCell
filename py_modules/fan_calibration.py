@@ -141,7 +141,7 @@ def average_step(samples):
     if len(samples) < MIN_STEP_SAMPLES:
         return None
     if any(x[3] != samples[0][3] for x in samples):
-        raise CalibrationError('Screen brightness changed during the ramp.')
+        return None  # Mixed-brightness windows cannot anchor a power estimate.
     storage = [x[4] for x in samples if x[4] is not None]
     return {
         'samples': len(samples),
@@ -162,34 +162,49 @@ def comparable_steps(a, b):
               abs(a_storage - b_storage) <= NVME_ACTIVITY_MATCH))
     )
 
+def brightness_groups(steps):
+    groups = {}
+    for row in steps:
+        groups.setdefault(row['brightness'], []).append(row)
+    # Two substantially different speeds within one brightness level are
+    # required to separate fan draw from the unknown screen-power offset.
+    return [group for group in groups.values()
+            if max(x['rpm'] for x in group) - min(x['rpm'] for x in group) >= 300]
+
+
 def estimate(steps):
     if len(steps) < MIN_FIT_STEPS:
         raise CalibrationError('Not enough valid one-second averages. No estimate saved.')
-    if any(x['brightness'] != steps[0]['brightness'] for x in steps):
-        raise CalibrationError('Screen brightness changed during the ramp.')
-    # Use a group with overlapping APU and storage draw. Fit the ten-point
-    # averages, not individual samples or commanded fan speeds.
-    groups = []
+    candidates = []
     for seed in sorted(steps, key=lambda x: x['apuWatts']):
         group = [seed]
         for row in steps:
             if row is not seed and all(comparable_steps(row, prev) for prev in group):
                 group.append(row)
-        if len(group) >= MIN_FIT_STEPS:
-            groups.append(sorted(group, key=lambda x: x['rpm']))
-    if not groups:
-        raise CalibrationError('APU or storage load differed too much across fan speeds. No estimate saved.')
-    points = max(groups, key=lambda g: (g[-1]['rpm'] - g[0]['rpm'], len(g)))
+        strata = brightness_groups(group)
+        usable = sorted((row for level in strata for row in level), key=lambda x: x['rpm'])
+        if len(usable) >= MIN_FIT_STEPS:
+            candidates.append((usable, strata))
+    if not candidates:
+        raise CalibrationError('Not enough matching APU, storage, and screen-brightness readings. No estimate saved.')
+    points, strata = max(candidates, key=lambda item: (item[0][-1]['rpm'] - item[0][0]['rpm'], len(item[0])))
     lo, hi = points[0]['rpm'], points[-1]['rpm']
-    if hi - lo < 1000 or len({round(x['rpm'] / 150) for x in points}) < 4:
+    if hi-lo < 1000 or len({round(x['rpm'] / 150) for x in points}) < 4:
         raise CalibrationError('Fan RPM did not span enough distinct speeds. No estimate saved.')
-    x = [(p['rpm'] / hi) ** 3 for p in points]
-    y = [p['residualWatts'] for p in points]
-    xbar, ybar = statistics.mean(x), statistics.mean(y)
-    slope = sum((u-xbar)*(v-ybar) for u,v in zip(x,y)) / sum((u-xbar)**2 for u in x)
-    intercept = ybar - slope*xbar
+    # A separate intercept per brightness level absorbs the screen's fixed
+    # draw at that level. Only within-level differences determine the slope.
+    centered = []
+    for group in strata:
+        x = [(p['rpm'] / hi)**3 for p in group]
+        y = [p['residualWatts'] for p in group]
+        xbar, ybar = statistics.mean(x), statistics.mean(y)
+        centered.extend((u-xbar, v-ybar) for u,v in zip(x,y))
+    spread = sum(x*x for x,_ in centered)
+    if spread < .025:
+        raise CalibrationError('Fan speeds changed too little at a steady brightness. No estimate saved.')
+    slope = sum(x*y for x,y in centered) / spread
     delta = slope * (1 - (lo / hi)**3)
-    if not .10 <= delta <= 4 or max(abs(v-intercept-slope*u) for u,v in zip(x,y)) > .35:
+    if not .10 <= delta <= 4 or max(abs(y-slope*x) for x,y in centered) > .35:
         raise CalibrationError('The fan power difference was below the noise or did not fit the curve. No estimate saved.')
     def reported(row):
         return {name: (round(value) if name == 'rpm' else round(value, 2))
@@ -197,7 +212,7 @@ def estimate(steps):
                 if name in ('samples', 'rpm', 'apuWatts', 'batteryWatts')}
     return {
         'baselineRpm': round(lo), 'higherRpm': round(hi), 'extraWatts': round(delta, 2),
-        'cubicModelAtFullWatts': round(slope, 2), 'fitSteps': len(points),
+        'cubicModelAtFullWatts': round(slope, 2), 'fitSteps': len(points), 'brightnessLevels': len(strata),
         'snapshots': [reported(row) for row in steps],
         'fitEndpoints': [reported(points[0]), reported(points[-1])],
     }
@@ -205,11 +220,19 @@ def estimate(steps):
 def observe(read, sleep=time.sleep, monotonic=time.monotonic):
     start = monotonic()
     steps = []
+    previous_level = None
     for index in range(RAMP_STEPS):
         samples = timed_snapshot(read, sleep, monotonic, start + index * STEP_SECONDS)
         row = average_step(samples)
-        if row is not None:
+        if row is None:
+            previous_level = None
+            continue
+        level = row['brightness']
+        # On this Deck the battery driver's readings can be cached for one
+        # second, so leave a full step for the reported draw to catch up.
+        if level == previous_level:
             steps.append(row)
+        previous_level = level
     return steps
 
 def write_state(path, info):
@@ -379,8 +402,6 @@ def main():
         points = []
         for _ in range(3):
             steps = observe(sample_phase)
-            if steps and points and steps[0]['brightness'] != points[0]['brightness']:
-                points = []
             points.extend(steps)
             try:
                 result = estimate(points)
