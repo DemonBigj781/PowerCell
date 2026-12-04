@@ -21499,6 +21499,9 @@ const batteryPresentation = (watts, state) => {
 };
 const PerformanceReadout = () => {
     const [snapshot, setSnapshot] = SP_REACT.useState({});
+    // Use the running game, not the profile selected by the per-game toggle.
+    const runningGameId = useSelector((state) => state.settings.currentGameId);
+    const showGameReadings = Boolean(runningGameId && runningGameId !== "default" && runningGameId !== "default-ac-power");
     SP_REACT.useEffect(() => {
         let cancelled = false;
         const refresh = () => {
@@ -21541,12 +21544,13 @@ const PerformanceReadout = () => {
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "CPU / GPU Temperature", bottomSeparator: "none" }, `${Number.isFinite(cpuTempC) ? cpuTempC + " °C" : "—"} / ${Number.isFinite(gpuTempC) ? gpuTempC + " °C" : "—"}`)),
         window.SP_REACT.createElement(HardwareLimits, null),
-        window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: "Frame Time", bottomSeparator: "none" }, frameMs ? `${frameMs} ms` : "Unavailable")),
-        window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: "FPS", bottomSeparator: "none" }, fps ? `${fps}` : "Unavailable")),
-        window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: "Focus", bottomSeparator: "none" }, focus || "Unavailable"))));
+        showGameReadings && window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
+            window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(DeckyField, { label: "Frame Time", bottomSeparator: "none" }, frameMs ? `${frameMs} ms` : "Unavailable")),
+            window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(DeckyField, { label: "FPS", bottomSeparator: "none" }, fps ? `${fps}` : "Unavailable")),
+            window.SP_REACT.createElement(DeckyRow, null,
+                window.SP_REACT.createElement(DeckyField, { label: "Focus", bottomSeparator: "none" }, focus || "Unavailable")))));
 };
 const PowerControl = () => {
     const powerControlInfo = useSelector(selectPowerControlInfo);
