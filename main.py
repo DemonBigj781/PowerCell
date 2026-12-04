@@ -289,6 +289,8 @@ class Plugin:
 
   async def set_cpu_clock_limits(self, minMhz, maxMhz, gameId='default'):
     try:
+      if hardware_locks.detect_hardware_limits()['cpu']['detectedMaximum'] is None:
+        return {'supported': False, 'error': 'Linux did not report a CPU clock ceiling.'}
       return plugin_utils.persist_cpu_clock_limits(minMhz, maxMhz, gameId)
     except Exception as e:
       decky_plugin.logger.error(f"main#set_cpu_clock_limits {e}")

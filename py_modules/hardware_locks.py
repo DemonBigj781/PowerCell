@@ -82,12 +82,6 @@ def _detect_deck_tdp_max():
   return min(caps) if caps else None
 
 
-def _is_lcd_deck():
-  dmi = '/sys/class/dmi/id/'
-  return (_read_label(dmi + 'product_name') == 'Jupiter'
-          and _read_label(dmi + 'board_name') == 'Jupiter')
-
-
 def detect_hardware_limits():
   detected_tdp_max = _detect_deck_tdp_max()
 
@@ -147,7 +141,7 @@ def normalize_detected_limits(limits):
     raw = (limits or {}).get(domain, {})
     detected_maximum = raw.get('detectedMaximum')
     if not _is_number(detected_maximum) or detected_maximum <= 0 or (domain == 'gpu' and detected_maximum < stock_maximum):
-      detected_maximum = stock_maximum if domain != 'cpu' or _is_lcd_deck() else None
+      detected_maximum = stock_maximum if domain != 'cpu' else None
     minimum = raw.get('minimum', defaults[domain]['minimum'])
     if not _is_number(minimum) or minimum <= 0:
       minimum = defaults[domain]['minimum']
@@ -275,7 +269,11 @@ def apply_hardware_lock_ceilings(profile, locks, detected_limits=None):
 
   cpu_ceiling = limits['cpu']['detectedMaximum']
   profile_max = effective.get('maxCpuFrequency')
-  if _is_number(profile_max) and cpu_ceiling is not None:
+  if cpu_ceiling is None:
+    # Skip CPU writes without a Linux ceiling; do not erase the saved profile.
+    effective.pop('minCpuFrequency', None)
+    effective.pop('maxCpuFrequency', None)
+  elif _is_number(profile_max):
     maximum = min(profile_max, cpu_ceiling)
     minimum = effective.get('minCpuFrequency')
     if _is_number(minimum) and minimum > maximum:

@@ -21216,7 +21216,7 @@ const HardwareLocks = () => {
         window.SP_REACT.createElement(DeckySection, { title: t("HARDWARE_LOCK_CPU_TITLE", "CPU") },
             window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyField, { label: "Max CPU Ceiling", bottomSeparator: "none" },
-                    Number.isFinite(hardwareLockInfo.limits.cpu.detectedMaximum) ? `${hardwareLockInfo.limits.cpu.detectedMaximum} MHz (${hardwareLockInfo.limits.cpu.driverReported ? "Linux" : "fallback"})` : "Unavailable"))),
+                    Number.isFinite(hardwareLockInfo.limits.cpu.detectedMaximum) ? `${hardwareLockInfo.limits.cpu.detectedMaximum} MHz (Linux)` : "Disabled · Linux did not report a ceiling"))),
         window.SP_REACT.createElement(HardwareLockGroup, { title: t("HARDWARE_LOCK_GPU_TITLE", "GPU"), permissionLabel: t("HARDWARE_LOCK_GPU_OVERCLOCK", "Enable GPU Overclock"), permissionDescription: t("HARDWARE_LOCK_GPU_OVERCLOCK_DESC", "Allow a GPU ceiling above the stock 1600 MHz limit."), lockLabel: t("HARDWARE_LOCK_GPU_ENABLE", "Lock GPU Maximum"), sliderLabel: t("HARDWARE_LOCK_GPU_MAXIMUM", "GPU Maximum"), permissionPath: HardwareLockPaths.GPU_ALLOW_OVERCLOCK, enabledPath: HardwareLockPaths.GPU_ENABLED, maximumPath: HardwareLockPaths.GPU_MAXIMUM, permissionKey: "allowOverclock", lock: locks.gpu, limit: hardwareLockInfo.limits.gpu, update: update })));
 };
 
@@ -21638,7 +21638,7 @@ const CpuClockControls = () => {
             .catch(() => undefined)
             .finally(() => refreshClockInfo());
     }, [activeGameId]);
-    if (!clockInfo?.supported) {
+    if (!clockInfo?.supported || !Number.isFinite(cpuLimit.detectedMaximum)) {
         return null;
     }
     const minLimit = Number(clockInfo.min);
