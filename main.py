@@ -65,7 +65,7 @@ class Plugin:
       settings = get_saved_settings()
       try:
         with plugin_timeout.time_limit(5):
-          settings['advancedOptions'] = advanced_options.get_advanced_options()
+          settings['advancedOptions'] = hardware_locks.visible_advanced_options(advanced_options.get_advanced_options())
           settings['hardwareLockInfo'] = hardware_locks.get_hardware_lock_info(settings)
 
           settings['supportsCustomAcPowerManagement'] = ac_power.supports_custom_ac_power_management()

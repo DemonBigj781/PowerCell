@@ -217,6 +217,7 @@ def normalize_hardware_locks(raw_locks, detected_limits=None):
 def migrate_legacy_advanced(advanced, detected_limits=None):
   original = deepcopy(advanced) if isinstance(advanced, dict) else {}
   migrated = deepcopy(original)
+  migrated.pop('enableTdpControl', None)  # Absence enables TDP in the existing backend.
   locks = deepcopy(migrated.get('hardwareLocks', default_hardware_locks()))
 
   locks.pop('tdp', None)  # Drop the retired preference from saved settings.
@@ -239,6 +240,19 @@ def migrate_legacy_advanced(advanced, detected_limits=None):
     migrated.pop(key, None)
 
   return migrated, migrated != original
+
+
+def visible_advanced_options(options):
+  result = []
+  for option in options:
+    if option.get('statePath') == 'enableTdpControl':
+      continue
+    visible = deepcopy(option)
+    disabled = visible.get('disabled')
+    if isinstance(disabled, dict) and 'ifFalsy' in disabled:
+      disabled['ifFalsy'] = [path for path in disabled['ifFalsy'] if path != 'enableTdpControl']
+    result.append(visible)
+  return result
 
 
 def get_hardware_lock_info(settings=None, detected_limits=None):

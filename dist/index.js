@@ -153,7 +153,6 @@ var Devices;
 })(Devices || (Devices = {}));
 var AdvancedOptionsEnum;
 (function (AdvancedOptionsEnum) {
-    AdvancedOptionsEnum["ENABLE_TDP_CONTROL"] = "enableTdpControl";
     AdvancedOptionsEnum["ENABLE_GPU_CONTROL"] = "enableGpuControl";
     AdvancedOptionsEnum["ENABLE_APU_SLOW_LIMIT"] = "enableApuSlowLimit";
     AdvancedOptionsEnum["ENABLE_RYZENADJ_UNDERVOLT"] = "enableRyzenadjUndervolt";
@@ -198,7 +197,6 @@ var HardwareLockPaths;
     HardwareLockPaths["GPU_MAXIMUM"] = "hardwareLocks.gpu.maximum";
 })(HardwareLockPaths || (HardwareLockPaths = {}));
 const DesktopAdvancedOptions = [
-    AdvancedOptionsEnum.ENABLE_TDP_CONTROL,
     AdvancedOptionsEnum.ENABLE_GPU_CONTROL,
     AdvancedOptionsEnum.ENABLE_APU_SLOW_LIMIT,
     AdvancedOptionsEnum.ENABLE_POWER_CONTROL,
@@ -20508,8 +20506,6 @@ var ja = {
 	TDP_PROFILE_ENABLE_PER_GAME: "ゲーム別プロファイルを適用",
 	TDP_RANGE_MIN_TDP: "最小TDP",
 	TDP_RANGE_MAX_TDP: "最大TDP",
-	ADVANCED_ENABLE_TDP_CONTROLS: "TDP制御を有効化",
-	ADVANCED_ENABLE_TDP_CONTROLS_DESC: "TDPスライダーとその他の詳細オプションを有効化",
 	ADVANCED_ENABLE_GPU_CONTROLS: "GPU制御を有効化",
 	ADVANCED_ENABLE_GPU_CONTROLS_DESC: "GPUスライダーを有効化",
 	ADVANCED_ENABLE_MANUAL_CPU_CONTROLS: "手動CPU制御を有効化",
@@ -20607,8 +20603,6 @@ var ko = {
 	TDP_PROFILE_ENABLE_PER_GAME: "게임별 프로파일 적용",
 	TDP_RANGE_MIN_TDP: "최소 TDP",
 	TDP_RANGE_MAX_TDP: "최대 TDP",
-	ADVANCED_ENABLE_TDP_CONTROLS: "TDP 제어 활성화",
-	ADVANCED_ENABLE_TDP_CONTROLS_DESC: "TDP 슬라이더 및 기타 고급 옵션 활성화",
 	ADVANCED_ENABLE_GPU_CONTROLS: "GPU 제어 활성화",
 	ADVANCED_ENABLE_GPU_CONTROLS_DESC: "GPU 슬라이더 활성화",
 	ADVANCED_ENABLE_MANUAL_CPU_CONTROLS: "수동 CPU 제어 활성화",
@@ -20734,8 +20728,6 @@ var template = {
 	TDP_PROFILE_ENABLE_PER_GAME: "Enable per-game profiles",
 	TDP_RANGE_MIN_TDP: "Minimum TDP",
 	TDP_RANGE_MAX_TDP: "Max TDP",
-	ADVANCED_ENABLE_TDP_CONTROLS: "Enable TDP Controls",
-	ADVANCED_ENABLE_TDP_CONTROLS_DESC: "Enable TDP slider and other advanced options",
 	ADVANCED_ENABLE_GPU_CONTROLS: "Enable GPU Controls",
 	ADVANCED_ENABLE_GPU_CONTROLS_DESC: "Enable GPU slider",
 	ADVANCED_ENABLE_MANUAL_CPU_CONTROLS: "Enable Manual CPU Controls",
@@ -20833,8 +20825,6 @@ var zh = {
 	TDP_PROFILE_ENABLE_PER_GAME: "启用单游戏档案",
 	TDP_RANGE_MIN_TDP: "最低 TDP",
 	TDP_RANGE_MAX_TDP: "最高 TDP",
-	ADVANCED_ENABLE_TDP_CONTROLS: "启用 TDP 控制",
-	ADVANCED_ENABLE_TDP_CONTROLS_DESC: "启用 TDP 滑块及其他高级选项",
 	ADVANCED_ENABLE_GPU_CONTROLS: "启用 GPU 控制",
 	ADVANCED_ENABLE_GPU_CONTROLS_DESC: "启用 GPU 滑块",
 	ADVANCED_ENABLE_MANUAL_CPU_CONTROLS: "启用手动 CPU 控制",
@@ -21779,14 +21769,12 @@ const App = SP_REACT.memo(({}) => {
     useFetchInitialStateEffect();
     const loading = useIsInitiallyLoading();
     const isDesktop = useIsDesktop();
-    const tdpControlEnabled = useAdvancedOption(AdvancedOptionsEnum.ENABLE_TDP_CONTROL);
     return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null, !loading && (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
         window.SP_REACT.createElement(DeckySection, null,
             window.SP_REACT.createElement(TdpProfiles, { isDesktop: isDesktop })),
         window.SP_REACT.createElement(PowerControl, null),
-        tdpControlEnabled && (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
-            window.SP_REACT.createElement(TdpRange, null),
-            window.SP_REACT.createElement(PollTdp, null))),
+        window.SP_REACT.createElement(TdpRange, null),
+        window.SP_REACT.createElement(PollTdp, null),
         window.SP_REACT.createElement(AdvancedOptions, null),
         !isDesktop && (window.SP_REACT.createElement(ErrorBoundary, { title: "OTA Updates" },
             window.SP_REACT.createElement(OtaUpdates, null)))))));
