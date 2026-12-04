@@ -76,6 +76,6 @@ If you need to rebuild the frontend bundle, use the existing package scripts in 
 
 ## Decky Plugin Store
 
-Until PowerCell is in the **Decky Plugin Store**, its temporary **Advanced → Update and Reload PowerCell** button fetches the latest main-branch commit from this repo and reloads only PowerCell. One local administrator installation is needed to add the button. It uses the Deck user's existing GitHub CLI login for this private repository. No package, signing step, or settings upload is involved. The updater keeps the previous plugin source files on the Deck.
+Until PowerCell is in the **Decky Plugin Store**, its temporary **Advanced → Update and Reload PowerCell** button fetches the latest main-branch commit from this repo and reloads only PowerCell. One local administrator installation is needed to add the button. It fetches public source directly from GitHub. No GitHub login, package, signing step, or settings upload is involved. The updater keeps the previous plugin source files on the Deck.
 
 Once listed, use the Decky Plugin Store's normal updates and remove the temporary button. This repo tracks the Python backend and current prebuilt UI, not user settings, logs, or the existing bundled binaries.

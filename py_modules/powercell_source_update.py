@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import pwd
 import re
 import shutil
 import ssl
@@ -12,7 +11,7 @@ import stat
 import subprocess
 import tempfile
 import threading
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, build_opener, HTTPRedirectHandler, HTTPSHandler
 
@@ -37,36 +36,13 @@ class NoRedirect(HTTPRedirectHandler):
 def valid_sha(value):
     return isinstance(value,str) and HEX_SHA.fullmatch(value) is not None
 
-def deck_user_token():
-    try:
-        account=pwd.getpwnam(os.environ["DECKY_USER"])
-    except (KeyError,TypeError) as e:
-        raise UpdateError("Decky's signed-in Linux user was not available.") from e
-    gh=next((p for p in ("/usr/bin/gh","/home/linuxbrew/.linuxbrew/bin/gh") if os.path.isfile(p)),None)
-    if account.pw_uid == 0 or not gh:
-        raise UpdateError("Sign in to GitHub CLI as the Deck user to update this private repo.")
-    try:
-        r=subprocess.run(["/usr/bin/runuser","-u",account.pw_name,"--","/usr/bin/env","-i",
-                          f"HOME={account.pw_dir}",f"USER={account.pw_name}","PATH=/usr/bin:/bin",
-                          "GH_PROMPT_DISABLED=1","GH_NO_UPDATE_NOTIFIER=1",gh,"auth","token"],
-                         check=True,timeout=4,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                         text=True,env={"PATH":"/usr/bin:/bin","LC_ALL":"C"})
-    except (OSError,subprocess.SubprocessError) as e:
-        raise UpdateError("GitHub CLI login is required for the private PowerCell repo.") from e
-    token=r.stdout.strip()
-    if not re.fullmatch(r"[A-Za-z0-9_]{20,255}",token):
-        raise UpdateError("A usable GitHub CLI login was not found.")
-    return token
-
 class GitHub:
     def __init__(self):
-        self.token=None
         self.opener=build_opener(HTTPSHandler(context=ssl.create_default_context()),NoRedirect())
 
     def get(self,suffix=""):
         headers={"Accept":"application/vnd.github+json","User-Agent":"PowerCell-Decky",
                  "X-GitHub-Api-Version":"2022-11-28"}
-        if self.token:headers["Authorization"]="Bearer "+self.token
         request=Request(API+suffix,headers=headers)
         with self.opener.open(request,timeout=7) as response:
             payload=response.read(2*1024*1024+1)
@@ -75,11 +51,7 @@ class GitHub:
         return json.loads(payload)
 
     def head(self):
-        try:meta=self.get()
-        except HTTPError as e:
-            if e.code!=404:raise
-            self.token=deck_user_token()
-            meta=self.get()
+        meta=self.get()
         if meta.get("id")!=REPOSITORY_ID or meta.get("full_name")!=REPOSITORY:
             raise UpdateError("The GitHub repository identity changed.")
         ref=self.get("/git/ref/heads/main")
@@ -150,23 +122,32 @@ def install(root,files,commit):
 def update_now():
     if not LOCK.acquire(blocking=False):
         return {"status":"error","message":"A PowerCell update is already running."}
+    phase = "checking whether calibration is active"
     try:
         from fan_calibration import active,UNIT
         if active(UNIT):raise UpdateError("Wait for fan calibration to finish.")
         root=Path(os.environ["DECKY_PLUGIN_DIR"])
         api=GitHub()
+        phase = "finding the public GitHub commit"
         commit=api.head()
         marker=root/".powercell-source-revision"
         if os.path.lexists(marker) and protected(marker) and marker.read_text().strip()==commit:
             return {"status":"current","revision":commit[:8]}
+        phase = "downloading and checking the source files"
         files={name:api.file(name,commit) for name in FILES}
         validate(files)
         if active(UNIT):raise UpdateError("Wait for fan calibration to finish.")
+        phase = "installing the verified files"
         install(root,files,commit)
         return {"status":"updated","revision":commit[:8]}
     except UpdateError as e:
         return {"status":"error","message":str(e)}
+    except HTTPError as e:
+        return {"status":"error","message":f"GitHub returned HTTP {e.code} while {phase}. No update installed."}
+    except URLError as e:
+        reason = "TLS certificate validation failed" if isinstance(e.reason,ssl.SSLCertVerificationError) else "Network request failed"
+        return {"status":"error","message":f"{reason} while {phase}. No update installed."}
     except (OSError,ValueError,TypeError,KeyError,SyntaxError,subprocess.SubprocessError):
-        return {"status":"error","message":"Could not verify or install the PowerCell GitHub update."}
+        return {"status":"error","message":f"PowerCell failed while {phase}."}
     finally:
         LOCK.release()
