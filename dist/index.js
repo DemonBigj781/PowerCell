@@ -21283,7 +21283,23 @@ const reloadPowerCellInDecky = async () => {
     if (typeof window.DeckyBackend?.call !== "function") {
         throw new Error("Decky's reload API is unavailable.");
     }
+    // Save the focused menu before Decky starts replacing the plugin UI.
+    let menuStore;
+    try {
+        menuStore = window.SteamUIStore?.GetFocusedWindowInstance()?.MenuStore;
+    } catch {
+        // Steam can lose the focused window during a menu transition.
+    }
     await window.DeckyBackend.call("loader/reload_plugin", "PowerCell");
+    try {
+        if (typeof menuStore?.CloseSideMenus === "function") {
+            menuStore.CloseSideMenus();
+            return true;
+        }
+    } catch (error) {
+        console.warn("PowerCell reload requested, but the menu could not close.", error);
+    }
+    return false;
 };
 const ReloadPowerCellButton = () => {
     const [busy, setBusy] = SP_REACT.useState(false);
@@ -21296,8 +21312,9 @@ const ReloadPowerCellButton = () => {
                 setBusy(true);
                 setMessage("Requesting a PowerCell-only reload…");
                 try {
-                    await reloadPowerCellInDecky();
-                    setMessage("Reload requested. If the menu closes, reopen PowerCell in Decky.");
+                    if (!await reloadPowerCellInDecky()) {
+                        setMessage("Reload requested. Press B to close the menu, then reopen PowerCell.");
+                    }
                 } catch (error) {
                     setMessage(error?.message || "Could not reload PowerCell.");
                 } finally {
@@ -21320,7 +21337,9 @@ const UpdateAndReloadPowerCell = () => {
                     const result = await installPowerCellSourceUpdate();
                     if (result?.status === "updated") {
                         setMessage(`Updated to ${result.revision}. Reloading PowerCell…`);
-                        await reloadPowerCellInDecky();
+                        if (!await reloadPowerCellInDecky()) {
+                            setMessage(`Updated to ${result.revision}. Press B to close the menu, then reopen PowerCell.`);
+                        }
                     } else if (result?.status === "current") {
                         setMessage(`PowerCell is up to date at ${result.revision}.`);
                     } else {
