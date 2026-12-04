@@ -291,6 +291,9 @@ class Plugin:
   async def install_powercell_source_update(self):
     return await asyncio.to_thread(powercell_source_update.update_now)
 
+  async def get_usb_c_contract_limit(self):
+    return telemetry.get_pd_contract_limit_watts()
+
   async def get_fan_supply(self):
     return telemetry.read_fan_supply()
 

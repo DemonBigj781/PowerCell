@@ -272,7 +272,7 @@ def read_fan_supply():
   return result
 
 
-def _pd_contract_watts():
+def get_pd_contract_limit_watts():
   if _read_int('/sys/class/power_supply/ACAD/online') != 1:
     return None
   for dev in glob.glob('/sys/class/hwmon/hwmon*'):
@@ -318,7 +318,7 @@ def get_performance_snapshot():
   state = _nvme_reported_state()
   apu = get_package_power_watts()
   battery_watts, battery_state = _battery_reading()
-  budget = _power_budget(apu, state, battery_watts, _pd_contract_watts())
+  budget = _power_budget(apu, state, battery_watts, get_pd_contract_limit_watts())
   budget['batteryState'] = battery_state
   thermal = _thermal_readings()
   thermal['fanModelEstimatedWatts'] = fan_calibration.estimate_model_at_rpm(thermal.get('internalFanRpm'))

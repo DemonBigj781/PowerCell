@@ -21167,6 +21167,22 @@ const AdvancedOptions = () => {
             })))));
 };
 
+const getUsbCContractLimit = callable("get_usb_c_contract_limit");
+const UsbCContractLimit = () => {
+    const [watts, setWatts] = SP_REACT.useState(null);
+    SP_REACT.useEffect(() => {
+        let mounted = true;
+        const refresh = () => getUsbCContractLimit()
+            .then(next => { if (mounted) setWatts(next); })
+            .catch(() => { if (mounted) setWatts(null); });
+        refresh();
+        const timer = window.setInterval(refresh, 2500);
+        return () => { mounted = false; window.clearInterval(timer); };
+    }, []);
+    return window.SP_REACT.createElement(DeckyRow, null,
+        window.SP_REACT.createElement(DeckyField, { label: "USB-C Contract (limit)", bottomSeparator: "none" },
+            Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable"));
+};
 const OtaUpdates = () => {
     const [latestVersionNum, setLatestVersionNum] = SP_REACT.useState("");
     const [fanSupply, setFanSupply] = SP_REACT.useState(null);
@@ -21211,6 +21227,7 @@ const OtaUpdates = () => {
                 window.SP_REACT.createElement(DeckyField, { label: "Detected Fan Supply", bottomSeparator: "none" },
                     Number.isFinite(fanSupply?.volts) ? `${fanSupply.volts.toFixed(2)} V` : "Unknown")),
             window.SP_REACT.createElement(HardwareLimits, null),
+            window.SP_REACT.createElement(UsbCContractLimit, null),
             Boolean(scalingDriver) && (window.SP_REACT.createElement(DeckyRow, null,
                 window.SP_REACT.createElement(DeckyField, { label: t('SYSTEM_INFO_SCALING_DRIVER', 'Scaling Driver'), bottomSeparator: "none" }, scalingDriver))),
             window.SP_REACT.createElement(DeckyRow, null,
@@ -21514,7 +21531,7 @@ const PerformanceReadout = () => {
     }, []);
     const { cpuClockMHz, gpuClockMHz, powerWatts, fps, frameMs, focus,
         nvmePowerState, nvmeRatedWatts, batteryNetWatts, batteryState,
-        pdContractWatts, internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts } = snapshot || {};
+        internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
     const battery = batteryPresentation(batteryNetWatts, batteryState);
     return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
@@ -21529,8 +21546,6 @@ const PerformanceReadout = () => {
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "Battery", bottomSeparator: "none" },
                 window.SP_REACT.createElement("span", { style: { color: battery.color }, title: battery.direction, "aria-label": battery.direction + ": " + battery.text }, battery.text))),
-        window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckyField, { label: "USB-C Contract (limit)", bottomSeparator: "none" }, formatWatts(pdContractWatts))),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "Internal Fan", bottomSeparator: "none" },
                 Number.isFinite(internalFanRpm) ? `${internalFanRpm} RPM` : "Unavailable")),
