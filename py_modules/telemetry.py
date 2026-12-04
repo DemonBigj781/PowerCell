@@ -239,6 +239,39 @@ def _battery_reading():
     return None, None
   return _battery_sample_watts(sample), _battery_state(sample)
 
+def read_fan_supply():
+  # hwmon voltage is millivolts, current is milliamps. Require an explicit
+  # fan supply label, not generic 5/12 V rails, CPU rails, or USB-PD contracts.
+  channels = []
+  for dev in glob.glob('/sys/class/hwmon/hwmon*'):
+    for label_path in Path(dev).glob('in*_label'):
+      label = re.sub(r'[^a-z0-9]+', ' ', (_read_text(label_path) or '').lower()).strip()
+      match = re.fullmatch(r'((?:system |internal )?fan)(?: supply)? voltage', label)
+      if not match or not re.fullmatch(r'in[0-9]+_label', label_path.name):
+        continue
+      value = _read_int(label_path.with_name(label_path.name.replace('_label', '_input')))
+      if value is not None and 0 < value <= 30000:
+        channels.append((Path(dev), match[1], value))
+  if len(channels) != 1:
+    return None
+  dev, label_prefix, millivolts = channels[0]
+  current = []
+  for label_path in dev.glob('curr*_label'):
+    label = re.sub(r'[^a-z0-9]+', ' ', (_read_text(label_path) or '').lower()).strip()
+    if label not in (label_prefix + ' supply current', label_prefix + ' current'):
+      continue
+    if not re.fullmatch(r'curr[0-9]+_label', label_path.name):
+      continue
+    value = _read_int(label_path.with_name(label_path.name.replace('_label', '_input')))
+    if value is not None and value >= 0:
+      current.append(value)
+  result = {'volts': millivolts / 1000}
+  if len(current) == 1:
+    result['amps'] = current[0] / 1000
+    result['watts'] = millivolts * current[0] / 1000000
+  return result
+
+
 def _pd_contract_watts():
   if _read_int('/sys/class/power_supply/ACAD/online') != 1:
     return None

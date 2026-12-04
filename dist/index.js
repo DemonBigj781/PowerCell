@@ -21143,15 +21143,18 @@ const UpdateAndReloadPowerCell = () => {
         }, "Update and Reload PowerCell"));
 };
 const getFanPowerReference = callable("get_fan_power_reference");
+const getFanSupply = callable("get_fan_supply");
 const setFanPowerReference = callable("set_fan_power_reference");
 const FanPowerReference = () => {
     const [rpm, setRpm] = SP_REACT.useState("");
     const [watts, setWatts] = SP_REACT.useState("");
     const [saved, setSaved] = SP_REACT.useState(null);
+    const [supply, setSupply] = SP_REACT.useState(null);
     const [busy, setBusy] = SP_REACT.useState(true);
     const [error, setError] = SP_REACT.useState("");
     SP_REACT.useEffect(() => {
         let mounted = true;
+        getFanSupply().then(next => { if (mounted) setSupply(next); }).catch(() => {});
         getFanPowerReference().then(next => {
             if (!mounted) return;
             setSaved(next);
@@ -21184,6 +21187,8 @@ const FanPowerReference = () => {
             : window.SP_REACT.createElement("label", null, label, window.SP_REACT.createElement("input", { value, inputMode, disabled: busy, onChange: event => onChange(event.target.value) })));
     return window.SP_REACT.createElement(DeckySection, { title: "Fan Power Reference" },
         window.SP_REACT.createElement(ArrowToggleButton, { cacheKey: "powerCell.fanPowerReferenceDropdown" },
+            window.SP_REACT.createElement(DeckyRow, null, window.SP_REACT.createElement(DeckyField, { label: "Detected fan supply", bottomSeparator: "none" },
+                Number.isFinite(supply?.volts) ? `${supply.volts.toFixed(2)} V${Number.isFinite(supply.watts) ? ` · ${supply.watts.toFixed(2)} W (sensor sample)` : ""}` : "Unknown · no identified fan voltage sensor")),
             window.SP_REACT.createElement(DeckyRow, null, window.SP_REACT.createElement(DeckyField, { label: "Manual reference", bottomSeparator: "none" },
                 error || (saved ? `${saved.watts} W at ${saved.rpm} RPM` : "Not set. Enter a measured wattage and its RPM, not a nameplate rating."))),
             field("Measured watts", watts, setWatts, "decimal"),

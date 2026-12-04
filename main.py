@@ -284,6 +284,9 @@ class Plugin:
   async def install_powercell_source_update(self):
     return await asyncio.to_thread(powercell_source_update.update_now)
 
+  async def get_fan_supply(self):
+    return telemetry.read_fan_supply()
+
   async def get_fan_power_reference(self):
     return fan_calibration.validate_manual_reference(get_saved_settings().get('fanPowerReference'))
 
