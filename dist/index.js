@@ -21060,8 +21060,11 @@ const FanPowerCalibration = () => {
     const averages = status.snapshots?.half && status.snapshots?.full
         ? ` Average APU: ${status.snapshots.half.apuWatts} W at half, ${status.snapshots.full.apuWatts} W at full.`
         : "";
+    const model = Number.isFinite(status.cubicModelAtFullWatts)
+        ? ` Speed-dependent model at full: ${status.cubicModelAtFullWatts} W (est., excludes fixed draw).`
+        : "";
     const message = status.status === "complete"
-        ? `${status.extraWatts} W extra from ${status.baselineRpm} to ${status.higherRpm} RPM. Automatic fan control resumed.${averages}`
+        ? `${status.extraWatts} W extra from ${status.baselineRpm} to ${status.higherRpm} RPM. Automatic fan control resumed.${averages}${model}`
         : status.message || (status.status === "running" ? "Comparing wattage at half and full fan speed. Keep the Deck unplugged." : "Samples half and full speed for five seconds each. Reports the difference in watts, then restores automatic fan control. Run unplugged.");
     return window.SP_REACT.createElement(DeckyRow, null,
         window.SP_REACT.createElement(DeckyButton, {

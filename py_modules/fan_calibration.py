@@ -343,6 +343,12 @@ def matched_power_differences(half, full):
         raise CalibrationError('Matched wattage differences fluctuated too much. No calibration saved.')
     return deltas
 
+def cubic_fraction(rpm, low, high):
+    # Same chassis and airflow path: use the speed-cubed fan affinity
+    # approximation, anchored to actual tachometer readings.
+    return ((rpm / high) ** 3 - (low / high) ** 3) / (1 - (low / high) ** 3)
+
+
 def estimate(half, full):
     low = med(half, 0)
     high = med(full, 0)
@@ -364,6 +370,7 @@ def estimate(half, full):
         }
     return {'baselineRpm': round(low), 'higherRpm': round(high), 'extraWatts': round(delta, 2),
             'baselineKind': 'half', 'matchedSamples': len(matches),
+            'cubicModelAtFullWatts': round(delta / (1 - (low / high) ** 3), 2),
             'snapshots': {'half': averages(half), 'full': averages(full)}}
 
 def sweep(read, target, take, restore, max_rpm, sleep=time.sleep, monotonic=time.monotonic):
@@ -430,7 +437,7 @@ def estimate_extra_at_rpm(rpm):
     if bounds and isinstance(rpm, (int, float)):
         lo, hi, extra = bounds
         if lo <= rpm <= hi:
-            return round(extra * (rpm-lo)/(hi-lo), 2)
+            return round(extra * cubic_fraction(rpm, lo, hi), 2)
     return None
 
 def estimate_manual_at_rpm(rpm, reference):
@@ -445,9 +452,9 @@ def estimate_manual_at_rpm(rpm, reference):
         lo, hi, extra = bounds
         # Anchor the sweep only if the manual point is within its measured window.
         if lo <= rpm <= hi and lo <= reference['rpm'] <= hi:
-            slope = extra / (hi-lo)
-            if reference['watts'] + (lo-reference['rpm']) * slope > 0:
-                return round(reference['watts'] + (rpm-reference['rpm']) * slope, 2)
+            offset = reference['watts'] - extra * cubic_fraction(reference['rpm'], lo, hi)
+            if offset > 0:
+                return round(offset + extra * cubic_fraction(rpm, lo, hi), 2)
     return None
 
 def start():
