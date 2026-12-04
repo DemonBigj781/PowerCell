@@ -34,6 +34,9 @@ On Steam Deck, **Advanced Options > Hardware Locks** shows the TDP, CPU and
 GPU ceilings reported by Linux. If Linux does not report a ceiling, PowerCell
 disables the matching controls without removing saved profile settings.
 
+When per-game profiles are enabled, PowerCell automatically switches between
+the saved plugged-in and battery profiles. There is no separate AC toggle.
+
 ## Telemetry
 
 The live telemetry panel currently reports:

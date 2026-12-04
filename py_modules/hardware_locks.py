@@ -171,6 +171,7 @@ def normalize_hardware_locks(raw_locks, detected_limits=None):
 def migrate_legacy_advanced(advanced, detected_limits=None):
   original = deepcopy(advanced) if isinstance(advanced, dict) else {}
   migrated = deepcopy(original)
+  migrated.pop('acPowerProfiles', None)  # AC profiles are automatic.
   migrated.pop('enableTdpControl', None)  # Absence enables TDP in the existing backend.
   migrated.pop('hardwareLocks', None)
   for key in LEGACY_ADVANCED_KEYS:
@@ -181,13 +182,14 @@ def migrate_legacy_advanced(advanced, detected_limits=None):
 
 def visible_advanced_options(options):
   result = []
+  retired = {'enableTdpControl', 'acPowerProfiles'}
   for option in options:
-    if option.get('statePath') == 'enableTdpControl':
+    if option.get('statePath') in retired:
       continue
     visible = deepcopy(option)
     disabled = visible.get('disabled')
     if isinstance(disabled, dict) and 'ifFalsy' in disabled:
-      disabled['ifFalsy'] = [path for path in disabled['ifFalsy'] if path != 'enableTdpControl']
+      disabled['ifFalsy'] = [path for path in disabled['ifFalsy'] if path not in retired]
     result.append(visible)
   return result
 

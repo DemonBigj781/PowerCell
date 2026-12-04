@@ -162,7 +162,6 @@ var AdvancedOptionsEnum;
     AdvancedOptionsEnum["ENABLE_AUTOMATIC_CPU_MANAGEMENT"] = "enableAutomaticEppManagement";
     AdvancedOptionsEnum["MAX_TDP_ON_RESUME"] = "maxTdpOnResume";
     AdvancedOptionsEnum["MAX_TDP_ON_GAME_PROFILE_CHANGE"] = "maxTdpOnGameProfileChange";
-    AdvancedOptionsEnum["AC_POWER_PROFILES"] = "acPowerProfiles";
     AdvancedOptionsEnum["MAX_TDP_ON_AC_POWER"] = "maxTdpOnAcPower";
     AdvancedOptionsEnum["FORCE_DISABLE_TDP_ON_RESUME"] = "forceDisableTdpOnResume";
     AdvancedOptionsEnum["FORCE_DISABLE_SUSPEND_ACTIONS"] = "forceDisableSuspendActions";
@@ -202,7 +201,6 @@ const DesktopAdvancedOptions = [
     AdvancedOptionsEnum.ENABLE_POWER_CONTROL,
     AdvancedOptionsEnum.ENABLE_RYZENADJ_UNDERVOLT,
     AdvancedOptionsEnum.RYZENADJ_UNDERVOLT,
-    AdvancedOptionsEnum.AC_POWER_PROFILES,
     AdvancedOptionsEnum.FORCE_DISABLE_TDP_ON_RESUME,
     AdvancedOptionsEnum.FORCE_DISABLE_SUSPEND_ACTIONS,
     AdvancedOptionsEnum.ENABLE_BACKGROUND_POLLING,
@@ -19028,10 +19026,10 @@ const settingsSlice = createSlice({
             state.enableTdpProfiles = action.payload;
         },
         setCurrentGameInfo: (state, action) => {
-            const { isAcPower, advanced } = state;
+            const { isAcPower } = state;
             const { id, displayName } = action.payload;
             state.previousGameId = state.currentGameId;
-            if (isAcPower && advanced[AdvancedOptionsEnum.AC_POWER_PROFILES]) {
+            if (isAcPower) {
                 const newId = `${id}-ac-power`;
                 state.currentGameId = newId;
                 state.gameDisplayNames[newId] = `(AC) ${displayName}`;
@@ -19459,7 +19457,7 @@ const currentGameInfoListener = () => {
         const results = extractCurrentGameInfo();
         const { settings } = store.getState();
         const { isAcPower, advanced } = settings;
-        const compareId = isAcPower && advanced[AdvancedOptionsEnum.AC_POWER_PROFILES]
+        const compareId = isAcPower
             ? `${results.id}-ac-power`
             : results.id;
         if (settings.currentGameId !== compareId ||
@@ -19468,7 +19466,7 @@ const currentGameInfoListener = () => {
             previousIsAcPower = isAcPower;
             // new currentGameId, dispatch to the store
             store.dispatch(setCurrentGameInfo(results));
-            if (advanced[AdvancedOptionsEnum.AC_POWER_PROFILES] &&
+            if (settings.enableTdpProfiles &&
                 advanced[AdvancedOptionsEnum.MAX_TDP_ON_AC_POWER] &&
                 isAcPower) {
                 // set max TDP on AC TDP Profile
@@ -21329,7 +21327,6 @@ const AdvancedOptions = () => {
     const deviceName = useDeviceName();
     const isDesktop = useIsDesktop();
     const { advancedState, advancedOptions } = useSelector(getAdvancedOptionsInfoSelector);
-    const supportsCustomAcPowerManagement = useSelector(supportsCustomAcPowerSelector);
     if (advancedOptions.length === 0) {
         return null;
     }
@@ -21344,11 +21341,6 @@ const AdvancedOptions = () => {
                 const value = lodashExports.get(advancedState, statePath, defaultValue);
                 if (isDesktop) {
                     if (!DesktopAdvancedOptions.includes(statePath)) {
-                        return null;
-                    }
-                    if (statePath === AdvancedOptionsEnum.AC_POWER_PROFILES &&
-                        !supportsCustomAcPowerManagement) {
-                        // only enable AC TDP profiles on Desktop if custom AC is supported
                         return null;
                     }
                 }
