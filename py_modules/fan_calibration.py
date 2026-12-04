@@ -2,6 +2,7 @@
 import asyncio
 import glob
 import json
+import math
 import os
 import re
 import uuid
@@ -29,6 +30,7 @@ RAMP_STEPS = 10
 NVME_ACTIVITY_MATCH = .05
 STEP_SECONDS = 1
 SAMPLE_INTERVAL = .1
+SCREEN_BRIGHTNESS_LEVELS = (50, 100)
 
 class CalibrationError(Exception):
     pass
@@ -281,6 +283,14 @@ def prepare_startup(prior):
     boot = current_boot()
     marker = boot_marker()
     state = lifecycle(prior, read_state(marker).get('bootId'), boot)
+    previous = read_state(curve_path())
+    if (not state.get('brightnessAbortRetryArmed')
+            and previous.get('generation') == state['token']
+            and previous.get('status') == 'error'
+            and previous.get('message') == 'Screen brightness changed during the ramp.'):
+        # Re-arm the old brightness-aborted run once, without touching profiles
+        # or starting a new observation during plugin reload.
+        state = {'token': uuid.uuid4().hex, 'armedBoot': boot, 'brightnessAbortRetryArmed': True}
     marker.parent.mkdir(parents=True, exist_ok=True)
     write_state(marker, {'bootId': boot})
     GENERATION = state['token']
@@ -362,6 +372,28 @@ def backlight_device():
     return paths[0]
 
 
+def estimate_backlight_watts():
+    screen = matching_record().get('screenPower')
+    if not isinstance(screen, dict) or screen.get('backlightPercentRange') != list(SCREEN_BRIGHTNESS_LEVELS):
+        return None
+    dim, bright, delta = (screen.get(k) for k in ('dimLevel', 'brightLevel', 'screenDeltaWatts'))
+    if (type(dim) is not int or type(bright) is not int or not 0 < dim < bright
+            or type(delta) not in (int, float) or not math.isfinite(delta) or delta < 0):
+        return None
+    try:
+        backlight = backlight_device()
+        if backlight.name != screen.get('backlightDevice'):
+            return None
+        level = number(backlight / 'actual_brightness')
+    except (CalibrationError, OSError, ValueError):
+        return None
+    if not 0 <= level <= bright:
+        return None
+    # Linear model of brightness-dependent draw, assuming zero at zero level.
+    # The difference test cannot measure the panel electronics' fixed draw.
+    return round(delta * level / (bright - dim), 2)
+
+
 def restore_brightness():
     record = read_state(BRIGHTNESS_STATE)
     if not record:
@@ -371,7 +403,7 @@ def restore_brightness():
     maximum = number(dev / 'max_brightness')
     percent = record.get('percent', 50)
     if (str(dev.resolve()) != record.get('device') or type(original) is not int
-            or not 0 <= original <= maximum or percent not in (35, 50)
+            or not 0 <= original <= maximum or percent not in (35, *SCREEN_BRIGHTNESS_LEVELS)
             or target != (maximum * percent + 50) // 100):
         raise CalibrationError('The original screen brightness could not be verified.')
     requested = dev / 'brightness'
@@ -428,8 +460,10 @@ def estimate_screen_delta(before, after, fan_rpm):
 
 
 def observe_at_brightness(read, percent=50, seconds=RAMP_STEPS, sleep=time.sleep, monotonic=time.monotonic):
+    if percent not in SCREEN_BRIGHTNESS_LEVELS:
+        raise CalibrationError('Unsupported brightness test level.')
     if not on_battery():
-        raise CalibrationError('The 50% screen check requires battery power.')
+        raise CalibrationError('The fixed-brightness screen check requires battery power.')
     if BRIGHTNESS_STATE.exists():
         restore_brightness()
     dev = backlight_device()
@@ -447,6 +481,8 @@ def observe_at_brightness(read, percent=50, seconds=RAMP_STEPS, sleep=time.sleep
             requested.write_text(str(target))
         sleep(1.1)  # Let the display and cached ACPI battery draw settle.
         actual = number(dev / 'actual_brightness')
+        if actual <= 0:
+            raise CalibrationError('The built-in screen is not lit for the backlight check.')
         def guarded_sample():
             if number(requested) != target or number(dev / 'actual_brightness') != actual:
                 raise CalibrationError('Screen brightness changed during the fixed-brightness check.')
@@ -509,7 +545,6 @@ def screen_power_check(dev, read, sleep=time.sleep, monotonic=time.monotonic):
     maximum = number(backlight / 'max_brightness')
     if maximum < 2 or not 0 <= original_level <= maximum:
         raise CalibrationError('The backlight did not report a usable brightness range.')
-    next_percent = 35 if abs(original_level * 100 / maximum - 50) < 10 else 50
     try:
         SCREEN_FAN_STATE.touch()
         ctl('stop', STOCK)
@@ -526,11 +561,19 @@ def screen_power_check(dev, read, sleep=time.sleep, monotonic=time.monotonic):
             if number(fan / 'fan1_input') < target - 500:
                 raise CalibrationError('The fan fell below the screen test speed.')
             return read()
-        before = observe(guarded, sleep, monotonic, seconds=5)
-        if number(backlight / 'brightness') != original_level:
-            raise CalibrationError('Screen brightness changed before the second screen sample.')
-        after = observe_at_brightness(guarded, next_percent, seconds=5, sleep=sleep, monotonic=monotonic)
-        return estimate_screen_delta(before, after, target)
+        # Change only the backlight; do not render or change screen content.
+        windows = []
+        for percent in SCREEN_BRIGHTNESS_LEVELS:
+            if number(backlight / 'brightness') != original_level:
+                raise CalibrationError('Screen brightness changed between test levels.')
+            windows.append(observe_at_brightness(guarded, percent, seconds=5, sleep=sleep, monotonic=monotonic))
+        result = estimate_screen_delta(*windows, target)
+        dim_levels = {int(row['brightness'][0][1]) for row in windows[0] if len(row['brightness']) == 1}
+        bright_levels = {int(row['brightness'][0][1]) for row in windows[1] if len(row['brightness']) == 1}
+        if dim_levels != {result['dimLevel']} or bright_levels != {result['brightLevel']}:
+            raise CalibrationError('The actual backlight did not increase from 50% to 100%.')
+        return {**result, 'backlightPercentRange': list(SCREEN_BRIGHTNESS_LEVELS),
+                'backlightDevice': backlight.name}
     finally:
         restore_screen_test()
 

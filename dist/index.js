@@ -21199,7 +21199,7 @@ const FanObservationStatus = () => {
         : status?.message || "No estimate available";
     const watts = status?.screenPower?.screenDeltaWatts;
     const message = Number.isFinite(watts)
-        ? `${summary} · Screen change: ${watts.toFixed(2)} W (est.) at ${status.screenPower.fanRpm} RPM`
+        ? `${summary} · Backlight change${status.screenPower.backlightPercentRange?.join(',') === '50,100' ? ' (50% to 100%)' : ''}: ${watts.toFixed(2)} W (est.) at ${status.screenPower.fanRpm} RPM`
         : summary;
     return window.SP_REACT.createElement(DeckyRow, null,
         window.SP_REACT.createElement(DeckyField, { label: "Fan Calibration", bottomSeparator: "none" }, message));
@@ -21553,7 +21553,7 @@ const PerformanceReadout = () => {
     }, []);
     const { cpuClockMHz, gpuClockMHz, powerWatts, fps, frameMs, focus,
         nvmeRatedWatts, batteryNetWatts, batteryState,
-        internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts } = snapshot || {};
+        internalFanRpm, cpuTempC, gpuTempC, fanModelEstimatedWatts, fanMeasuredWatts, backlightEstimatedWatts } = snapshot || {};
     const formatWatts = (watts) => Number.isFinite(watts) ? `${watts.toFixed(2)} W` : "Unavailable";
     const battery = batteryPresentation(batteryNetWatts, batteryState);
     return (window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
@@ -21576,6 +21576,10 @@ const PerformanceReadout = () => {
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "Fan Power", bottomSeparator: "none" },
                 fanPowerPresentation(fanMeasuredWatts, fanModelEstimatedWatts))),
+        window.SP_REACT.createElement(DeckyRow, null,
+            window.SP_REACT.createElement(DeckyField, { label: "Backlight Power (Est.)", bottomSeparator: "none" },
+                window.SP_REACT.createElement("span", { title: "Brightness-dependent power only; excludes fixed screen electronics" },
+                    formatWatts(backlightEstimatedWatts)))),
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckyField, { label: "CPU / GPU Temperature", bottomSeparator: "none" }, `${Number.isFinite(cpuTempC) ? cpuTempC + " °C" : "—"} / ${Number.isFinite(gpuTempC) ? gpuTempC + " °C" : "—"}`)),
         showGameReadings && window.SP_REACT.createElement(window.SP_REACT.Fragment, null,
