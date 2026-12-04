@@ -74,8 +74,8 @@ If you need to rebuild the frontend bundle, use the existing package scripts in 
 - PowerCell is tuned for Steam Deck behavior first.
 - The repository path has not been renamed yet, but the project and plugin name are now `PowerCell`.
 
-## Signed PowerCell updates
+## Decky updates
 
-This private repo preserves the Python backend and the current prebuilt Decky UI bundle. It is an update for an existing PowerCell installation; it does not ship the existing binary runtime or user settings. Install the bootstrap locally once, then use **Advanced → Update and Reload PowerCell**. The update checks this repository only when clicked, accepts only signed stable releases, keeps the old files as a rollback, and reloads PowerCell rather than rebooting.
+This private repository tracks the PowerCell backend and current prebuilt Decky UI. It does not ship user settings, logs, or the existing binary runtime. The plugin does not self-update from GitHub. Use Decky's normal plugin installation and update flow when the fork has been configured for that channel. A Git push alone does not update an installed Decky plugin.
 
-A local Deck-user GitHub CLI session is required to access the private repository. This plugin does not save GitHub credentials. Do not add settings, logs, pickled archives, signing keys, or local rollback folders to the repo.
+**Advanced → Reload PowerCell** reloads only the installed PowerCell plugin.

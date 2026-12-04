@@ -21316,32 +21316,6 @@ const ReloadPowerCellButton = () => {
             },
         }, "Reload PowerCell"));
 };
-const installSignedPowerCellUpdate = callable("install_signed_powercell_update");
-const UpdateAndReloadPowerCell = () => {
-    const [busy, setBusy] = SP_REACT.useState(false);
-    const [message, setMessage] = SP_REACT.useState("Check this PowerCell fork for a signed release. No reboot.");
-    return window.SP_REACT.createElement(DeckyRow, null,
-        window.SP_REACT.createElement(DeckyButton, {
-            layout: "below", description: message, disabled: busy,
-            onClick: async () => {
-                if (busy) return;
-                setBusy(true); setMessage("Checking for a verified PowerCell update…");
-                try {
-                    const result = await installSignedPowerCellUpdate();
-                    if (result?.status === "updated") {
-                        setMessage(`Installed ${result.version}. Reloading PowerCell…`);
-                        await reloadPowerCellInDecky();
-                    } else if (result?.status === "current") {
-                        setMessage(`PowerCell ${result.version} is up to date.`);
-                    } else {
-                        setMessage(result?.message || "No update was installed.");
-                    }
-                } catch (error) {
-                    setMessage(error?.message || "Could not update PowerCell.");
-                } finally { setBusy(false); }
-            }
-        }, "Update and Reload PowerCell"));
-};
 const AdvancedOptions = () => {
     const dispatch = useDispatch();
     const deviceName = useDeviceName();
@@ -21356,7 +21330,6 @@ const AdvancedOptions = () => {
             window.SP_REACT.createElement(HardwareLocks, null),
             window.SP_REACT.createElement(FanPowerCalibration, null),
             window.SP_REACT.createElement(ReloadPowerCellButton, null),
-            window.SP_REACT.createElement(UpdateAndReloadPowerCell, null),
             window.SP_REACT.createElement(ArrowToggleButton, { cacheKey: "simpleDeckyTDP.advancedOptionButton", defaultOpen: true }, advancedOptions.map((option, idx) => {
                 const { name, type, statePath, defaultValue, description } = option;
                 const value = lodashExports.get(advancedState, statePath, defaultValue);

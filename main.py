@@ -20,8 +20,6 @@ import powertools_backend
 import hardware_locks
 import telemetry
 import fan_calibration
-import powercell_release
-import asyncio
 
 class Plugin:
 
@@ -276,9 +274,6 @@ class Plugin:
 
   async def get_fan_power_calibration_status(self):
     return fan_calibration.status()
-
-  async def install_signed_powercell_update(self):
-    return await asyncio.to_thread(powercell_release.update_now)
 
   async def get_performance_snapshot(self):
     try:

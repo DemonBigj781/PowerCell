@@ -1,2 +1,2 @@
-# Releasing
-Use a clean versioned commit. Change the version in package.json and sign the fixed update ZIP with the maintainer Ed25519 key kept outside Git. Upload PowerCell-update.zip and PowerCell-update.sig to the matching stable tag. Do not replace the release key or publish settings with an update. A prebuilt UI bundle is checked in; do not assume the machine's older source map mirrors the current edits.
+# Distribution
+Push source changes to this private repository. Use the standard Decky plugin channel for distribution rather than a PowerCell-specific GitHub updater. No release package, signing credentials, user settings, or live device files are needed for routine source pushes.
