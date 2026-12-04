@@ -12,8 +12,9 @@ STOCK = 'jupiter-fan-control.service'
 UNIT = 'powercell-fan-calibration.service'
 STATE = Path('/run/powercell-fan-calibration/state.json')
 SYSTEMCTL = '/usr/bin/systemctl'
-APU_LIMIT_W = 7
-APU_SPREAD_LIMIT_W = 1.1
+APU_LIMIT_W = 12
+APU_MATCH_TOLERANCE_W = .5
+MIN_MATCHES = 3
 BASELINE_ATTEMPTS = 12
 WINDOW_SAMPLES = 5
 
@@ -59,13 +60,13 @@ def check_calibration_power(apu_w, battery_w):
     if not 0 < battery_w < 30:
         raise CalibrationError(f"Battery discharge read {battery_w:.1f} W; calibration requires a valid reading below 30 W.")
     if not 0 < apu_w <= APU_LIMIT_W:
-        raise PowerSampleError(f"APU draw read {apu_w:.1f} W; calibration requires steady draw at or below {APU_LIMIT_W} W.")
+        raise PowerSampleError(f"APU draw read {apu_w:.1f} W; calibration requires draw at or below {APU_LIMIT_W} W.")
 
 def read_sample(dev):
     fan, gpu, cpu = dev
     b=Path('/sys/class/power_supply/BAT1')
     if number('/sys/class/power_supply/ACAD/online') or text(b/'status') != 'Discharging':
-        raise CalibrationError('Unplug USB-C power and leave the Deck idle.')
+        raise CalibrationError('Unplug USB-C to measure battery draw.')
     if number(b/'capacity') < 25:
         raise CalibrationError('Battery must be at least 25%.')
     if number(fan/'fan1_fault'):
@@ -83,39 +84,61 @@ def read_sample(dev):
 def med(xs, i):
     return statistics.median(x[i] for x in xs)
 
-def power_window_is_steady(samples):
-    return (max(s[2] for s in samples) - min(s[2] for s in samples) <= APU_SPREAD_LIMIT_W
-            and max(s[1] for s in samples) - min(s[1] for s in samples) <= .45
-            and all(s[3] == samples[0][3] for s in samples))
-
-def wait_for_idle_baseline(read, sleep):
+def collect_baseline(read, sleep):
     samples = []
     for _ in range(BASELINE_ATTEMPTS):
         try:
-            samples.append(read())
+            sample = read()
         except PowerSampleError:
-            # A brief APU spike invalidates the candidate baseline, not the run.
             samples.clear()
-        if len(samples) >= WINDOW_SAMPLES:
-            samples = samples[-WINDOW_SAMPLES:]
-            if power_window_is_steady(samples):
+        else:
+            if samples and sample[3] != samples[-1][3]:
+                samples.clear()
+            samples.append(sample)
+            if len(samples) >= WINDOW_SAMPLES:
                 return samples
         sleep(1)
-    raise CalibrationError('Wattage did not settle at idle; the fan was not overridden. Close background apps and try again.')
+    raise CalibrationError('Could not collect enough valid wattage samples; the fan was not overridden.')
+
+def matched_power_differences(a, b, c):
+    # Compare each raised-speed sample to distinct baseline samples at similar
+    # package power on both sides of the sweep. Residual = battery W minus APU W.
+    matches = []
+    for i, before in enumerate(a):
+        for j, raised in enumerate(b):
+            for k, after in enumerate(c):
+                apu = (before[2], raised[2], after[2])
+                span = max(apu) - min(apu)
+                if span <= APU_MATCH_TOLERANCE_W:
+                    matches.append((span, i, j, k))
+    used = (set(), set(), set())
+    deltas, baseline_drift = [], []
+    for _, i, j, k in sorted(matches):
+        if any(index in picked for index, picked in zip((i, j, k), used)):
+            continue
+        for index, picked in zip((i, j, k), used):
+            picked.add(index)
+        before, raised, after = a[i][1], b[j][1], c[k][1]
+        baseline_drift.append(abs(before - after))
+        deltas.append(raised - (before + after) / 2)
+    if len(deltas) < MIN_MATCHES:
+        raise CalibrationError('Not enough overlapping APU wattage samples at both fan speeds. No calibration saved.')
+    if statistics.median(baseline_drift) > .30 or max(deltas) - min(deltas) > .45:
+        raise CalibrationError('Matched wattage differences fluctuated too much. No calibration saved.')
+    return deltas
 
 def estimate(a, b, c):
-    slow=(med(a,0)+med(c,0))/2; fast=med(b,0)
-    if fast-slow<650 or abs(med(a,0)-med(c,0))>350:
+    slow = (med(a, 0) + med(c, 0)) / 2
+    fast = med(b, 0)
+    if fast - slow < 650 or abs(med(a, 0) - med(c, 0)) > 350:
         raise CalibrationError('Fan speeds did not settle at distinct levels.')
-    all_samples=a+b+c
-    if any(s[3]!=all_samples[0][3] for s in all_samples) or max(s[2] for s in all_samples)-min(s[2] for s in all_samples)>APU_SPREAD_LIMIT_W:
-        raise CalibrationError('Screen brightness or APU load changed too much.')
-    if any(max(s[1] for s in g)-min(s[1] for s in g)>.45 for g in (a,b,c)) or abs(med(a,1)-med(c,1))>.30:
-        raise CalibrationError('Battery draw fluctuated too much. No calibration saved.')
-    delta=med(b,1)-(med(a,1)+med(c,1))/2
+    all_samples = a + b + c
+    if any(s[3] != all_samples[0][3] for s in all_samples):
+        raise CalibrationError('Screen brightness changed during the wattage measurement.')
+    delta = statistics.median(matched_power_differences(a, b, c))
     if not .10 <= delta <= 4:
         raise CalibrationError('Fan power difference was not above the noise. No calibration saved.')
-    return {'baselineRpm':round(slow), 'higherRpm':round(fast), 'extraWatts':round(delta,2)}
+    return {'baselineRpm': round(slow), 'higherRpm': round(fast), 'extraWatts': round(delta, 2)}
 
 def sweep(read, target, take, restore, sleep=time.sleep):
     def window():
@@ -124,7 +147,7 @@ def sweep(read, target, take, restore, sleep=time.sleep):
             arr.append(read())
             sleep(1)
         return arr
-    first=wait_for_idle_baseline(read, sleep)
+    first=collect_baseline(read, sleep)
     old=med(first,0)
     if not 0 <= old <= 3250:
         raise CalibrationError('Stock fan speed is too high for a quiet baseline.')
