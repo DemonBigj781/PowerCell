@@ -17,6 +17,7 @@ PowerCell intentionally avoids the older behavior that tended to cause oscillati
 - CPU governor, EPP, SMT, and CPU boost are no longer forced by profile application.
 - GPU presets such as battery, balance, performance, and fixed mode are no longer used.
 - CPU and GPU clock profiles now persist as direct min/max ranges.
+- Lowering either maximum lowers its own minimum by the same percentage, rounded to the nearest MHz and limited by the detected hardware floor. Raising a maximum leaves the minimum unchanged.
 - Hardware lock ceilings use the detected cap automatically instead of requiring a second manually-entered cap.
 
 ## Profiles

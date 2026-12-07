@@ -21436,6 +21436,13 @@ function CpuFeatureToggles() {
             }, highlightOnFocus: true })));
 }
 
+// Moving a ceiling down scales its floor by the same ratio, in whole MHz.
+const clockMinimumForNewMaximum = (currentMin, currentMax, newMax, hardwareMin) => {
+    const scaledMin = newMax < currentMax
+        ? Math.round(currentMin * (newMax / currentMax))
+        : currentMin;
+    return Math.min(newMax, Math.max(hardwareMin, scaledMin));
+};
 const CpuClockControls = () => {
     const [clockInfo, setClockInfo] = SP_REACT.useState(null);
     const activeGameId = useSelector(activeGameIdSelector);
@@ -21465,8 +21472,8 @@ const CpuClockControls = () => {
     if (!(minLimit && maxLimit) || currentMin < 1 || currentMax < 1) {
         return null;
     }
-    currentMin = Math.min(Math.max(currentMin, minLimit), maxLimit);
-    currentMax = Math.max(Math.min(currentMax, maxLimit), currentMin);
+    currentMax = Math.min(Math.max(currentMax, minLimit), maxLimit);
+    currentMin = Math.min(Math.max(currentMin, minLimit), currentMax);
     const applyLimits = (nextMin, nextMax) => {
         setClockInfo({ ...clockInfo, currentMin: nextMin, currentMax: nextMax });
         dispatch(updateTdpProfiles({ [activeGameId]: { minCpuFrequency: nextMin, maxCpuFrequency: nextMax } }));
@@ -21485,7 +21492,7 @@ const CpuClockControls = () => {
         window.SP_REACT.createElement(DeckyRow, null,
             window.SP_REACT.createElement(DeckySlider, { label: "CPU Minimum Clock", value: currentMin, description: `${currentMin} MHz`, min: minLimit, max: currentMax, step: step, validValues: "range", bottomSeparator: "none", onChange: (newMin) => applyLimits(newMin, currentMax) })),
         window.SP_REACT.createElement(DeckyRow, null,
-            window.SP_REACT.createElement(DeckySlider, { label: "CPU Maximum Clock", value: currentMax, description: `${currentMax} MHz`, min: currentMin, max: maxLimit, step: step, validValues: "range", bottomSeparator: "standard", onChange: (newMax) => applyLimits(currentMin, newMax) }))));
+            window.SP_REACT.createElement(DeckySlider, { label: "CPU Maximum Clock", value: currentMax, description: `${currentMax} MHz`, min: minLimit, max: maxLimit, step: step, validValues: "range", bottomSeparator: "standard", onChange: (newMax) => applyLimits(clockMinimumForNewMaximum(currentMin, currentMax, newMax, minLimit), newMax) }))));
 };
 
 // TDP Range Slider
@@ -21494,10 +21501,10 @@ const useSetGpuFrequency = () => {
     const setMinFreq = (min) => {
         return dispatch(setGpuFrequency({ min }));
     };
-    const setMaxFreq = (max) => {
-        return dispatch(setGpuFrequency({ max }));
+    const setRange = (min, max) => {
+        return dispatch(setGpuFrequency({ min, max }));
     };
-    return { setMinFreq, setMaxFreq };
+    return { setMinFreq, setRange };
 };
 const GpuRangeSliders = ({ showSeparator }) => {
     const isIntel = useIsIntel();
@@ -21505,7 +21512,7 @@ const GpuRangeSliders = ({ showSeparator }) => {
     const saved = useSelector(getCurrentGpuFrequencySelector);
     const currentMax = saved.currentMax > 0 ? Math.min(Math.max(min, saved.currentMax), max) : max;
     const currentMin = saved.currentMin > 0 ? Math.min(Math.max(min, saved.currentMin), currentMax) : min;
-    const { setMinFreq, setMaxFreq } = useSetGpuFrequency();
+    const { setMinFreq, setRange } = useSetGpuFrequency();
     if (isIntel) {
         return null;
     }
@@ -21516,8 +21523,8 @@ const GpuRangeSliders = ({ showSeparator }) => {
         window.SP_REACT.createElement(DeckySlider, { label: t('GPU_RANGE_MIN_FREQ', 'GPU Minimum Clock'), value: currentMin, step: 50, description: `${currentMin} MHz`, min: min, max: currentMax, validValues: "range", bottomSeparator: "none", onChange: (newMin) => {
                 return setMinFreq(newMin);
             } }),
-        window.SP_REACT.createElement(DeckySlider, { label: t('GPU_RANGE_MAX_FREQ', 'GPU Maximum Clock'), value: currentMax, step: 50, description: `${currentMax} MHz`, min: currentMin, max: max, validValues: "range", bottomSeparator: showSeparator ? "standard" : "none", onChange: (newMax) => {
-                return setMaxFreq(newMax);
+        window.SP_REACT.createElement(DeckySlider, { label: t('GPU_RANGE_MAX_FREQ', 'GPU Maximum Clock'), value: currentMax, step: 50, description: `${currentMax} MHz`, min: min, max: max, validValues: "range", bottomSeparator: showSeparator ? "standard" : "none", onChange: (newMax) => {
+                return setRange(clockMinimumForNewMaximum(currentMin, currentMax, newMax, min), newMax);
             } })));
 };
 
