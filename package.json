@@ -1,6 +1,6 @@
 {
   "name": "powercell",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "PowerCell Decky plugin for TDP, clock ceilings, and live Steam Deck telemetry",
   "type": "module",
   "scripts": {
