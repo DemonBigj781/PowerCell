@@ -27,7 +27,7 @@ PowerCell stores settings in the normal Decky settings area and supports both:
 - `default` profile values
 - per-game profile values when per-game profiles are enabled
 
-CPU clock changes are applied and persisted for the active profile immediately.
+CPU and GPU slider changes appear immediately and apply to the active profile after you stop adjusting them.
 
 ## Hardware Limits
 

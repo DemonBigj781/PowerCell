@@ -18940,6 +18940,12 @@ const settingsSlice = createSlice({
                 lodashExports.set(state.tdpProfiles, `default.cpuBoost`, cpuBoost);
             }
         },
+        setCpuClockRange: (state, action) => {
+            const { gameId, min, max } = action.payload;
+            lodashExports.merge(state.tdpProfiles, {
+                [gameId]: { minCpuFrequency: min, maxCpuFrequency: max },
+            });
+        },
         setGpuFrequency: (state, action) => {
             const { min, max } = action.payload;
             const { currentGameId, enableTdpProfiles } = state;
@@ -19195,7 +19201,7 @@ function handleHardwareLockEdgeCases(state, statePath, value) {
     }
 }
 // Action creators are generated for each case reducer function
-const { updateMinTdp, updateMaxTdp, updateInitialLoad, updateTdpProfiles, updatePollRate, setCurrentGameInfo, setEnableTdpProfiles, setCpuBoost, setSmt, setGpuMode, setGpuFrequency, setFixedGpuFrequency, updateAdvancedOption, updatePowerGovernor, setReduxTdp, updateEpp, setAcPower, } = settingsSlice.actions;
+const { updateMinTdp, updateMaxTdp, updateInitialLoad, updateTdpProfiles, updatePollRate, setCurrentGameInfo, setEnableTdpProfiles, setCpuBoost, setSmt, setGpuMode, setGpuFrequency, setCpuClockRange, setFixedGpuFrequency, updateAdvancedOption, updatePowerGovernor, setReduxTdp, updateEpp, setAcPower, } = settingsSlice.actions;
 var settingsReducer = settingsSlice.reducer;
 
 const cleanupAction = createAction("cleanupAction");
@@ -19235,14 +19241,14 @@ const resetTdpActionTypes = [
     setCurrentGameInfo.type,
 ];
 const debouncedPersistTdp = lodashExports.debounce(persistTdp, 1000);
-const persistGpu = ({ state, activeGameId, advancedState }) => {
+const persistClockProfile = ({ state, activeGameId, advancedState }) => {
     return saveTdpProfiles({
         tdpProfiles: state.settings.tdpProfiles,
         currentGameId: activeGameId,
         advanced: advancedState,
     });
 };
-const debouncedPersistGpu = lodashExports.debounce(persistGpu, 1000);
+const debouncedPersistClockProfile = lodashExports.debounce(persistClockProfile, 1000);
 const settingsMiddleware = (store) => (dispatch) => (action) => {
     const result = dispatch(action);
     const state = store.getState();
@@ -19254,8 +19260,9 @@ const settingsMiddleware = (store) => (dispatch) => (action) => {
     }
     if (action.type === setGpuMode.type ||
         action.type === setGpuFrequency.type ||
+        action.type === setCpuClockRange.type ||
         action.type === setFixedGpuFrequency.type) {
-        debouncedPersistGpu({
+        debouncedPersistClockProfile({
             state,
             activeGameId,
             advancedState,
@@ -21453,6 +21460,7 @@ const CpuClockControls = () => {
     const activeGameId = useSelector(activeGameIdSelector);
     const dispatch = useDispatch();
     const cpuLimit = useSelector(hardwareLockInfoSelector).limits.cpu;
+    const saved = useSelector((state) => state.settings.tdpProfiles[activeGameId]);
     const refreshClockInfo = () => {
         return getCpuClockInfo()
             .then((info) => setClockInfo(info || { supported: false }))
@@ -21462,9 +21470,7 @@ const CpuClockControls = () => {
         });
     };
     SP_REACT.useEffect(() => {
-        setValuesForGameId({ gameId: activeGameId })
-            .catch(() => undefined)
-            .finally(() => refreshClockInfo());
+        refreshClockInfo();
     }, [activeGameId]);
     if (!clockInfo?.supported || !Number.isFinite(cpuLimit.detectedMaximum)) {
         return null;
@@ -21472,26 +21478,15 @@ const CpuClockControls = () => {
     const minLimit = Number(clockInfo.min);
     const maxLimit = Number(cpuLimit.detectedMaximum);
     const step = Number(clockInfo.step || 50);
-    let currentMin = Number(clockInfo.currentMin || minLimit);
-    let currentMax = Number(clockInfo.currentMax || maxLimit);
+    let currentMin = Number(saved?.minCpuFrequency || clockInfo.currentMin || minLimit);
+    let currentMax = Number(saved?.maxCpuFrequency || clockInfo.currentMax || maxLimit);
     if (!(minLimit && maxLimit) || currentMin < 1 || currentMax < 1) {
         return null;
     }
     currentMax = Math.min(Math.max(currentMax, minLimit), maxLimit);
     currentMin = Math.min(Math.max(currentMin, minLimit), currentMax);
     const applyLimits = (nextMin, nextMax) => {
-        setClockInfo({ ...clockInfo, currentMin: nextMin, currentMax: nextMax });
-        dispatch(updateTdpProfiles({ [activeGameId]: { minCpuFrequency: nextMin, maxCpuFrequency: nextMax } }));
-        setCpuClockLimits({ minMhz: nextMin, maxMhz: nextMax, gameId: activeGameId })
-            .then((info) => {
-            if (info?.supported) {
-                setClockInfo(info);
-            }
-        })
-            .catch((err) => {
-            logInfo({ info: err });
-            refreshClockInfo();
-        });
+        dispatch(setCpuClockRange({ gameId: activeGameId, min: nextMin, max: nextMax }));
     };
     return (window.SP_REACT.createElement(DeckySection, { title: "CPU Range" },
         window.SP_REACT.createElement(DeckyRow, null,
