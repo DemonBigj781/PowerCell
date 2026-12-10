@@ -22039,7 +22039,69 @@ function installNativePowerControlGuard(options) {
     };
 }
 
+// BEGIN PowerCell external-power alert
+function createExternalPowerTracker(lossMs = 8000, rearmMs = 5000) {
+    let armed = false, goodSince = null, lossSince = null;
+    return (sample, now) => {
+        if (!sample || typeof sample.online !== "boolean") {
+            goodSince = lossSince = null;
+            return false;
+        }
+        const healthy = sample.online && ["Charging", "Full", "Not charging"].includes(sample.status);
+        const draining = sample.status === "Discharging";
+        if (healthy) {
+            lossSince = null;
+            goodSince ??= now;
+            if (now - goodSince >= rearmMs) armed = true;
+        } else {
+            goodSince = null;
+            if (draining && armed) {
+                lossSince ??= now;
+                if (now - lossSince >= lossMs) {
+                    armed = false;
+                    lossSince = null;
+                    return true;
+                }
+            } else {
+                lossSince = null;
+            }
+        }
+        return false;
+    };
+}
+
+function runExternalPowerAlert(getSample, toast, now = () => performance.now()) {
+    const tracker = createExternalPowerTracker();
+    let stopped = false, timer, previous = null;
+    const poll = async () => {
+        try {
+            const sample = await getSample();
+            if (stopped) return;
+            const t = now();
+            if (previous !== null && t - previous > 5000) tracker(null, t);
+            previous = t;
+            if (tracker(sample, t)) toast(sample.capacity);
+        } catch {
+            if (!stopped) tracker(null, now());
+        } finally {
+            if (!stopped) timer = setTimeout(poll, 1000);
+        }
+    };
+    void poll();
+    return () => { stopped = true; clearTimeout(timer); };
+}
+// END PowerCell external-power alert
+
 var index = definePlugin(() => {
+    const externalPowerSample = callable("get_external_power_alert_sample");
+    const cleanupPowerAlert = runExternalPowerAlert(externalPowerSample, (capacity) => {
+        api.toaster.toast({
+            title: "External power lost",
+            body: "The Deck is running on battery (" + capacity + "%). Check the charger or dock.",
+            duration: 10000,
+            playSound: true,
+        });
+    });
     initializePollingStore(store);
     const cleanupNativePowerControlGuard = installNativePowerControlGuard({
         executeInTab,
@@ -22072,6 +22134,7 @@ var index = definePlugin(() => {
         onDismount: () => {
             try {
                 store.dispatch(cleanupAction());
+                cleanupPowerAlert();
                 cleanupNativePowerControlGuard();
                 if (unregisterCurrentGameListener)
                     unregisterCurrentGameListener();

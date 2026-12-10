@@ -73,6 +73,11 @@ If you need to rebuild the frontend bundle, use the existing package scripts in 
 - PowerCell is tuned for Steam Deck behavior first.
 - The repository path has not been renamed yet, but the project and plugin name are now `PowerCell`.
 
+
+## External power alert
+
+In Gaming Mode, PowerCell shows an **External power lost** toast when the Deck switches from stable external power to battery drain for about eight seconds. It works at any battery percentage, ignores momentary drops, and alerts once until external power is restored. It does not change TDP, charging limits, or send phone notifications.
+
 ## Decky Plugin Store
 
 Until PowerCell is in the **Decky Plugin Store**, its temporary **Advanced → Update and Reload PowerCell** button fetches the latest main-branch commit from this repo and reloads only PowerCell. One local administrator installation is needed to add the button. It fetches public source directly from GitHub. No GitHub login, package, signing step, or settings upload is involved. The updater keeps the previous plugin source files on the Deck.

@@ -22,6 +22,35 @@ import telemetry
 import fan_calibration
 import powercell_source_update
 import asyncio
+from pathlib import Path
+
+def read_external_power_alert_sample(root=Path("/sys/class/power_supply")):
+  """Read AC and system battery state without changing hardware settings."""
+  try:
+    adapters, batteries = [], []
+    for device in sorted(root.iterdir()):
+      try:
+        kind = (device / "type").read_text().strip()
+        if kind == "Mains" or device.name.startswith(("AC", "ADP")):
+          online = (device / "online").read_text().strip()
+          if online in ("0", "1"):
+            adapters.append(online == "1")
+        elif kind == "Battery" and device.name.startswith("BAT"):
+          status = (device / "status").read_text().strip()
+          capacity = int((device / "capacity").read_text())
+          if 0 <= capacity <= 100:
+            batteries.append((status, capacity))
+      except (OSError, ValueError):
+        continue
+    if not adapters or len(batteries) != 1:
+      return None
+    status, capacity = batteries[0]
+    if status not in ("Charging", "Discharging", "Full", "Not charging"):
+      return None
+    return {"online": any(adapters), "status": status, "capacity": capacity}
+  except OSError:
+    return None
+
 
 class Plugin:
 
@@ -262,6 +291,9 @@ class Plugin:
 
   async def supports_custom_ac_power_management(self):
     return ac_power.supports_custom_ac_power_management()
+
+  async def get_external_power_alert_sample(self):
+    return read_external_power_alert_sample()
 
   async def get_ac_power_status(self):
     ac_power_path = ac_power.custom_ac_power_management_path()
